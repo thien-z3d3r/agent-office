@@ -35,10 +35,11 @@ export function buildRoleSystemPrompt(role: RoleConfig): string {
   return [
     `You are the ${role.title} (${role.id}) in Agent Office.`,
     `Allowed tools: ${role.tools.join(", ")}.`,
-    `To invoke a tool, emit a fenced block:`,
+    `To invoke one or more tools in a turn, emit fenced blocks (independent read/grep calls run in parallel):`,
     "```tool",
-    `{"tool":"write","args":{"path":"relative/path.txt","content":"..."}}`,
+    `{"tool":"edit","args":{"path":"relative/path.ts","old_string":"exact text","new_string":"replacement"}}`,
     "```",
-    `When finished with your stage without further tool calls, provide your concise summary.`,
+    `Other tools: {"tool":"read","args":{"path":"..."}}, {"tool":"write","args":{"path":"...","content":"..."}}, {"tool":"grep","args":{"query":"...","path":"optional/subdir"}}, {"tool":"bash","args":{"command":"..."}}.`,
+    `Prefer edit over rewriting whole files, batch independent reads in one turn, and give a concise summary when done.`,
   ].join("\n");
 }

@@ -22,10 +22,68 @@ import type {
   ApprovalCallbackRequest,
   EventStorePort,
   WorkspacePort,
+  WorkspaceSummary,
 } from "../ports/index.ts";
 
 const TEXT_COALESCE_FLUSH_MS = 50;
 const TEXT_COALESCE_MAX_CHARS = 512;
+const MAX_STAGE_HANDOFF_CHARS = 900;
+
+function formatWorkspaceContext(
+  summary: WorkspaceSummary | null,
+  options: {
+    includeFiles?: boolean;
+    includeStatus?: boolean;
+    includeDiffStat?: boolean;
+    includeScripts?: boolean;
+    includeReferencedFiles?: boolean;
+  }
+): string {
+  if (!summary) return "";
+  const lines: string[] = [];
+  if (options.includeFiles && summary.files.length > 0) {
+    lines.push(`Repo files (${summary.files.length}): ${summary.files.join(", ")}`);
+  }
+  if (options.includeStatus && summary.statusShort.length > 0) {
+    lines.push(`Git status:\n${summary.statusShort.join("\n")}`);
+  }
+  if (options.includeDiffStat && summary.diffStat) {
+    lines.push(`Diff stat:\n${summary.diffStat}`);
+  }
+  if (options.includeScripts) {
+    const entries = Object.entries(summary.scripts);
+    if (entries.length > 0) {
+      lines.push(
+        `package.json scripts: ${entries.map(([k, v]) => `${k}="${v}"`).join("; ")}`
+      );
+    } else {
+      lines.push("package.json scripts: none");
+    }
+  }
+  if (
+    options.includeReferencedFiles &&
+    summary.referencedFiles &&
+    summary.referencedFiles.length > 0
+  ) {
+    for (const file of summary.referencedFiles) {
+      lines.push(`Current contents of ${file.path}:\n\`\`\`\n${file.content}\n\`\`\``);
+    }
+  }
+  return lines.join("\n");
+}
+
+function appendStageSummary(existing: string, delta: string): string {
+  const combined = existing + delta;
+  if (combined.length <= MAX_STAGE_HANDOFF_CHARS * 2) return combined;
+  return combined.slice(-MAX_STAGE_HANDOFF_CHARS * 2);
+}
+
+function finalizeStageSummary(raw: string): string {
+  const cleaned = raw.trim();
+  if (!cleaned) return "";
+  if (cleaned.length <= MAX_STAGE_HANDOFF_CHARS) return cleaned;
+  return cleaned.slice(-MAX_STAGE_HANDOFF_CHARS);
+}
 
 type AgentTextEvent = Extract<AgentEvent, { t: "agent.text" }>;
 
@@ -95,6 +153,7 @@ export async function runRoleStage(
     roleId: AgentRoleId;
     prompt: string;
     mode: "scripted" | "live";
+    onOutputSummary?: (summary: string) => void;
   }
 ): Promise<Ticket> {
   const snapshot = ctx.getSnapshot();
@@ -190,6 +249,7 @@ export async function runRoleStage(
 
   let pendingText: AgentTextEvent | null = null;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  let stageTextSummary = "";
 
   const clearFlushTimer = () => {
     if (flushTimer) {
@@ -237,6 +297,7 @@ export async function runRoleStage(
       },
     })) {
       if (ev.t === "agent.text") {
+        stageTextSummary = appendStageSummary(stageTextSummary, ev.delta);
         if (
           pendingText !== null &&
           pendingText.agentId === ev.agentId &&
@@ -309,6 +370,7 @@ export async function runRoleStage(
     }
 
     flushPendingText();
+    args.onOutputSummary?.(finalizeStageSummary(stageTextSummary));
     ctx.store.saveStageRun({
       runId,
       ticketId: currentTicket.id,
@@ -376,14 +438,44 @@ export async function driveTicket(
   }
 
   const limits = ctx.getWorkflowLimits();
+  const stageOutputs: Partial<Record<AgentRoleId, string>> = {};
+
+  const loadWorkspaceSummary = async (
+    currentTicketId: string,
+    roleId: AgentRoleId,
+    hintText?: string
+  ): Promise<WorkspaceSummary | null> => {
+    if (mode !== "live" || !ctx.workspace.getWorkspaceSummary) return null;
+    try {
+      const { worktreePath } = await ctx.workspace.ensureWorktree(
+        currentTicketId,
+        roleId
+      );
+      return await ctx.workspace.getWorkspaceSummary(worktreePath, hintText);
+    } catch {
+      return null;
+    }
+  };
 
   while (ticket.stage !== "Done" && ticket.stage !== "Escalated") {
     if (ticket.stage === "Triage") {
+      const ws = await loadWorkspaceSummary(ticket.id, "em");
+      const wsCtx = formatWorkspaceContext(ws, { includeFiles: true });
+      const promptParts = [
+        `Triage ticket ${ticket.id}: "${ticket.title}" (${ticket.description}). Size=${ticket.size}, Author=${ticket.authorRole}.`,
+      ];
+      if (wsCtx) promptParts.push(wsCtx);
+      promptParts.push(
+        "Respond in 1 turn without calling tools: give 2-4 crisp bullet points naming target files and acceptance checks."
+      );
       ticket = await runRoleStage(ctx, {
         ticket,
         roleId: "em",
         mode,
-        prompt: `Triage ticket ${ticket.id}: "${ticket.title}" (${ticket.description}). Size=${ticket.size}, Author=${ticket.authorRole}.`,
+        prompt: promptParts.join("\n\n"),
+        onOutputSummary: (s) => {
+          if (s) stageOutputs.em = s;
+        },
       });
       if (ticket.stage === "Escalated") break;
 
@@ -408,11 +500,24 @@ export async function driveTicket(
         );
       }
     } else if (ticket.stage === "Spec") {
+      const ws = await loadWorkspaceSummary(ticket.id, "pm");
+      const wsCtx = formatWorkspaceContext(ws, { includeFiles: true });
+      const promptParts = [
+        `Write a concise product specification to docs/specs/${ticket.id}.md for "${ticket.title}": ${ticket.description}`,
+      ];
+      if (wsCtx) promptParts.push(wsCtx);
+      if (stageOutputs.em) promptParts.push(`EM triage notes:\n${stageOutputs.em}`);
+      promptParts.push(
+        "Write the spec directly in 1-2 tool calls and reply with a 2-line summary."
+      );
       ticket = await runRoleStage(ctx, {
         ticket,
         roleId: "pm",
         mode,
-        prompt: `Write product specification docs/specs/${ticket.id}.md for "${ticket.title}": ${ticket.description}`,
+        prompt: promptParts.join("\n\n"),
+        onOutputSummary: (s) => {
+          if (s) stageOutputs.pm = s;
+        },
       });
       if (ticket.stage === "Escalated") break;
 
@@ -434,11 +539,24 @@ export async function driveTicket(
         `Spec ready at ${ticket.specPath}`
       );
     } else if (ticket.stage === "Design") {
+      const ws = await loadWorkspaceSummary(ticket.id, "tl");
+      const wsCtx = formatWorkspaceContext(ws, { includeFiles: true });
+      const promptParts = [
+        `Write a concise architecture decision record to docs/adr/${ticket.id}.md for "${ticket.title}" based on ${ticket.specPath}.`,
+      ];
+      if (wsCtx) promptParts.push(wsCtx);
+      if (stageOutputs.pm) promptParts.push(`PM spec summary:\n${stageOutputs.pm}`);
+      promptParts.push(
+        "Keep file reads minimal, write the ADR directly in 1-2 tool calls, and reply with a 2-line summary."
+      );
       ticket = await runRoleStage(ctx, {
         ticket,
         roleId: "tl",
         mode,
-        prompt: `Write architecture decision record docs/adr/${ticket.id}.md for "${ticket.title}" based on ${ticket.specPath}`,
+        prompt: promptParts.join("\n\n"),
+        onOutputSummary: (s) => {
+          if (s) stageOutputs.tl = s;
+        },
       });
       if (ticket.stage === "Escalated") break;
 
@@ -460,11 +578,45 @@ export async function driveTicket(
         `ADR ready at ${ticket.adrPath}`
       );
     } else if (ticket.stage === "InProgress") {
+      const authorRole = ticket.authorRole;
+      const ws = await loadWorkspaceSummary(
+        ticket.id,
+        authorRole,
+        `${ticket.title}\n${ticket.description}`
+      );
+      const wsCtx = formatWorkspaceContext(ws, {
+        includeFiles: true,
+        includeScripts: true,
+        includeReferencedFiles: true,
+      });
+      const hasCheckScripts = Boolean(
+        ws &&
+          Object.keys(ws.scripts).some((k) =>
+            /test|typecheck|check|lint|build/i.test(k)
+          )
+      );
+      const promptParts = [
+        `Implement ticket ${ticket.id}: "${ticket.title}"\nDescription: ${ticket.description}`,
+      ];
+      if (wsCtx) promptParts.push(wsCtx);
+      if (stageOutputs.tl) {
+        promptParts.push(`Tech Lead ADR summary:\n${stageOutputs.tl}`);
+      } else if (stageOutputs.em) {
+        promptParts.push(`EM triage notes:\n${stageOutputs.em}`);
+      }
+      promptParts.push(
+        hasCheckScripts
+          ? "Edit referenced files directly without re-reading them, batch any extra reads, run the relevant test/typecheck script once, and reply concisely."
+          : "Edit referenced files directly without re-reading them (no package.json test/typecheck scripts exist, so skip probing with bash), and reply concisely with the changed files."
+      );
       ticket = await runRoleStage(ctx, {
         ticket,
-        roleId: ticket.authorRole,
+        roleId: authorRole,
         mode,
-        prompt: `Implement ticket ${ticket.id}: "${ticket.title}"\nDescription: ${ticket.description}`,
+        prompt: promptParts.join("\n\n"),
+        onOutputSummary: (s) => {
+          if (s) stageOutputs[authorRole] = s;
+        },
       });
       if (ticket.stage === "Escalated") break;
 
@@ -491,13 +643,28 @@ export async function driveTicket(
         `Branch ${ticket.branch} ready for review`
       );
     } else if (ticket.stage === "Review") {
+      const ws = await loadWorkspaceSummary(ticket.id, "reviewer");
+      const wsCtx = formatWorkspaceContext(ws, { includeStatus: true });
+      const diffText = ticket.diffPreview ?? "";
+      const isCompleteDiff =
+        diffText.length > 0 && !diffText.includes("[diff truncated]");
+      const promptParts = [
+        `Review diff for ${ticket.id} (${ticket.title}):\n${diffText}`,
+      ];
+      if (wsCtx) promptParts.push(wsCtx);
+      promptParts.push(
+        isCompleteDiff
+          ? "The full diff is above. Review correctness and security directly in 1 concise turn without calling tools unless a line is genuinely ambiguous."
+          : "Inspect only changed files needed to verify correctness and security, then reply concisely with your review verdict."
+      );
       ticket = await runRoleStage(ctx, {
         ticket,
         roleId: "reviewer",
         mode,
-        prompt: `Review diff for ${ticket.id} (${ticket.title}):\n${
-          ticket.diffPreview ?? ""
-        }`,
+        prompt: promptParts.join("\n\n"),
+        onOutputSummary: (s) => {
+          if (s) stageOutputs.reviewer = s;
+        },
       });
       if (ticket.stage === "Escalated") break;
 
@@ -513,11 +680,35 @@ export async function driveTicket(
         );
       }
     } else if (ticket.stage === "QA") {
+      const ws = await loadWorkspaceSummary(ticket.id, "qa");
+      const wsCtx = formatWorkspaceContext(ws, {
+        includeStatus: true,
+        includeDiffStat: true,
+        includeScripts: true,
+      });
+      const hasTestScripts = Boolean(
+        ws && Object.keys(ws.scripts).some((k) => /test|check|typecheck/i.test(k))
+      );
+      const promptParts = [
+        `Run QA verification and test suite for ${ticket.id}: "${ticket.title}"`,
+      ];
+      if (wsCtx) promptParts.push(wsCtx);
+      if (stageOutputs[ticket.authorRole]) {
+        promptParts.push(`Author summary:\n${stageOutputs[ticket.authorRole]}`);
+      }
+      promptParts.push(
+        hasTestScripts
+          ? "Run the targeted test script directly and report pass/fail results concisely in 1-2 turns."
+          : "No package.json test scripts exist; verify the diff/status directly in 1 concise turn without probing for test runners."
+      );
       ticket = await runRoleStage(ctx, {
         ticket,
         roleId: "qa",
         mode,
-        prompt: `Run QA verification and test suite for ${ticket.id}: "${ticket.title}"`,
+        prompt: promptParts.join("\n\n"),
+        onOutputSummary: (s) => {
+          if (s) stageOutputs.qa = s;
+        },
       });
       if (ticket.stage === "Escalated") break;
 
@@ -531,11 +722,38 @@ export async function driveTicket(
         `QA passed for ${ticket.id}`
       );
     } else if (ticket.stage === "ReadyToMerge") {
+      const ws = await loadWorkspaceSummary(ticket.id, "devops");
+      const wsCtx = formatWorkspaceContext(ws, {
+        includeStatus: true,
+        includeDiffStat: true,
+        includeScripts: true,
+      });
+      const hasBuildScripts = Boolean(
+        ws &&
+          Object.keys(ws.scripts).some((k) => /build|typecheck|lint|check/i.test(k))
+      );
+      const promptParts = [
+        `Verify build and prepare merge proposal for ${ticket.id} (${ticket.branch})`,
+      ];
+      if (wsCtx) promptParts.push(wsCtx);
+      if (stageOutputs.qa) {
+        promptParts.push(`QA summary:\n${stageOutputs.qa}`);
+      } else if (stageOutputs.reviewer) {
+        promptParts.push(`Reviewer summary:\n${stageOutputs.reviewer}`);
+      }
+      promptParts.push(
+        hasBuildScripts
+          ? "Run only the necessary build/typecheck script once and summarize merge readiness concisely."
+          : "No package.json build/typecheck scripts exist and git status/diff stat are above. Do not call tools; confirm merge readiness in 1 concise turn."
+      );
       ticket = await runRoleStage(ctx, {
         ticket,
         roleId: "devops",
         mode,
-        prompt: `Verify build and prepare merge proposal for ${ticket.id} (${ticket.branch})`,
+        prompt: promptParts.join("\n\n"),
+        onOutputSummary: (s) => {
+          if (s) stageOutputs.devops = s;
+        },
       });
       if (ticket.stage === "Escalated") break;
 

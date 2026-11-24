@@ -10,6 +10,7 @@ export function mapToolToAgentStatus(toolName: string): AgentStatus {
   if (
     lower === "read" ||
     lower === "grep" ||
+    lower === "agentgrep" ||
     lower === "glob" ||
     lower === "list" ||
     lower === "git.diff" ||
@@ -89,15 +90,26 @@ export function canRoleUseTool(
   };
 }
 
-export function getJcodeToolsFlagForRole(roleId: AgentRoleId, role: RoleConfig): string {
+export function getJcodeToolsFlagForRole(_roleId: AgentRoleId, role: RoleConfig): string {
   const mapped = new Set<string>();
   for (const t of role.tools) {
     const base = t.split(":")[0] ?? t;
     if (base === "read" || base === "git.diff" || base === "git.log") mapped.add("read");
-    if (base === "grep") mapped.add("grep");
-    if (base === "write") mapped.add("write");
-    if (base === "apply_patch") mapped.add("apply_patch");
+    if (base === "grep" || base === "agentgrep") mapped.add("agentgrep");
+    if (base === "write") {
+      mapped.add("write");
+      mapped.add("edit");
+    }
+    if (base === "edit") mapped.add("edit");
+    if (base === "apply_patch") {
+      mapped.add("apply_patch");
+      mapped.add("edit");
+    }
     if (base === "bash" || base === "run_command") mapped.add("bash");
   }
-  return mapped.size > 0 ? Array.from(mapped).join(",") : "read";
+  if (mapped.size > 0) {
+    mapped.add("batch");
+    return Array.from(mapped).join(",");
+  }
+  return "read";
 }

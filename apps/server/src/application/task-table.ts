@@ -44,7 +44,7 @@ export function buildTaskTableForTicket(
     {
       role: ticket.authorRole,
       title: `Implement changes in isolated git worktree`,
-      artifactOrCmd: `.worktrees/${ticket.authorRole}-${ticket.id}`,
+      artifactOrCmd: `.worktrees/ticket-${ticket.id}`,
     },
     {
       role: "reviewer",

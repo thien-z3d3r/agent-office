@@ -24,6 +24,61 @@ import { buildRoleSystemPrompt } from "./tool-parser.ts";
 export { defaultProviderInvoker };
 export type { ModelTurnResult, ProviderModelInvoker };
 
+const MAX_READ_CHARS = 12_000;
+const MAX_GREP_MATCHES = 40;
+
+function runFastWorktreeGrep(
+  worktreePath: string,
+  query: string,
+  relSubdir?: string
+): string {
+  if (!query) return "[Empty query]";
+  const baseDir = relSubdir ? path.resolve(worktreePath, relSubdir) : worktreePath;
+  if (!fs.existsSync(baseDir)) return "[Path not found]";
+  const matches: string[] = [];
+  const stack: string[] = [baseDir];
+  while (stack.length > 0 && matches.length < MAX_GREP_MATCHES) {
+    const dir = stack.pop()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (matches.length >= MAX_GREP_MATCHES) break;
+      if (
+        entry.name === ".git" ||
+        entry.name === "node_modules" ||
+        entry.name === "dist"
+      ) {
+        continue;
+      }
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile()) {
+        try {
+          const stat = fs.statSync(full);
+          if (stat.size > 256_000) continue;
+          const content = fs.readFileSync(full, "utf8");
+          if (!content.includes(query)) continue;
+          const rel = path.relative(worktreePath, full);
+          const lines = content.split("\n");
+          for (let i = 0; i < lines.length && matches.length < MAX_GREP_MATCHES; i++) {
+            if (lines[i]!.includes(query)) {
+              matches.push(`${rel}:${i + 1}: ${lines[i]!.trim().slice(0, 140)}`);
+            }
+          }
+        } catch {
+          // Skip unreadable/binary files.
+        }
+      }
+    }
+  }
+  return matches.length > 0 ? matches.join("\n") : "[No matches]";
+}
+
 export class AiSdkRuntimeAdapter implements AgentRuntimePort {
   readonly kind = "ai-sdk" as const;
   private readonly secrets: SecretStorePort;
@@ -35,7 +90,7 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
     secrets: SecretStorePort,
     workspace: WorkspacePort,
     invoker: ProviderModelInvoker = defaultProviderInvoker,
-    maxTurns: number = 6
+    maxTurns: number = 10
   ) {
     this.secrets = secrets;
     this.workspace = workspace;
@@ -165,9 +220,11 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
 
       for (const call of calls) {
         const targetPath = call.args["path"];
+        const effectivePermTool =
+          call.tool === "edit" ? "write" : call.tool;
         const permission = canRoleUseTool(
           req.role,
-          call.tool,
+          effectivePermTool,
           targetPath,
           req.worktreePath
         );
@@ -181,7 +238,11 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
           ticketId: req.ticket.id,
           callId: call.id,
           tool: call.tool,
-          summary: targetPath ?? call.args["command"] ?? call.tool,
+          summary:
+            targetPath ??
+            call.args["query"] ??
+            call.args["command"] ??
+            call.tool,
         };
 
         if (!permission.allowed) {
@@ -209,11 +270,59 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
           runId: req.runId,
           ticketId: req.ticket.id,
           status,
-          detail: `${call.tool}: ${targetPath ?? call.args["command"] ?? ""}`,
+          detail: `${call.tool}: ${targetPath ?? call.args["query"] ?? call.args["command"] ?? ""}`,
           targetZone: req.role.zone,
         };
 
-        if (call.tool === "write" && targetPath) {
+        if (call.tool === "edit" && targetPath) {
+          const full = path.resolve(req.worktreePath, targetPath);
+          const oldStr = call.args["old_string"] ?? "";
+          const newStr = call.args["new_string"] ?? "";
+          if (!fs.existsSync(full)) {
+            yield {
+              id: uid(),
+              ts: Date.now(),
+              t: "tool.end",
+              agentId: req.role.id,
+              runId: req.runId,
+              ticketId: req.ticket.id,
+              callId: call.id,
+              ok: false,
+              preview: `File not found: ${targetPath}`,
+            };
+            observations.push(`Edit failed: ${targetPath} not found.`);
+          } else {
+            const current = fs.readFileSync(full, "utf8");
+            if (!oldStr || !current.includes(oldStr)) {
+              yield {
+                id: uid(),
+                ts: Date.now(),
+                t: "tool.end",
+                agentId: req.role.id,
+                runId: req.runId,
+                ticketId: req.ticket.id,
+                callId: call.id,
+                ok: false,
+                preview: `old_string not found in ${targetPath}`,
+              };
+              observations.push(`Edit failed: old_string not found in ${targetPath}.`);
+            } else {
+              fs.writeFileSync(full, current.replace(oldStr, newStr), "utf8");
+              yield {
+                id: uid(),
+                ts: Date.now(),
+                t: "tool.end",
+                agentId: req.role.id,
+                runId: req.runId,
+                ticketId: req.ticket.id,
+                callId: call.id,
+                ok: true,
+                preview: `Edited ${targetPath}`,
+              };
+              observations.push(`Edited ${targetPath} successfully.`);
+            }
+          }
+        } else if (call.tool === "write" && targetPath) {
           const full = path.resolve(req.worktreePath, targetPath);
           fs.mkdirSync(path.dirname(full), { recursive: true });
           fs.writeFileSync(full, call.args["content"] ?? "", "utf8");
@@ -231,8 +340,9 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
           observations.push(`Wrote ${targetPath} successfully.`);
         } else if (call.tool === "read" && targetPath) {
           const full = path.resolve(req.worktreePath, targetPath);
-          const content = fs.existsSync(full)
-            ? fs.readFileSync(full, "utf8").slice(0, 4000)
+          const exists = fs.existsSync(full);
+          const content = exists
+            ? fs.readFileSync(full, "utf8").slice(0, MAX_READ_CHARS)
             : "[File not found]";
           yield {
             id: uid(),
@@ -242,10 +352,25 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
             runId: req.runId,
             ticketId: req.ticket.id,
             callId: call.id,
-            ok: fs.existsSync(full),
+            ok: exists,
             preview: `Read ${targetPath} (${content.length} chars)`,
           };
           observations.push(`Content of ${targetPath}:\n${content}`);
+        } else if (call.tool === "grep") {
+          const query = call.args["query"] ?? "";
+          const out = runFastWorktreeGrep(req.worktreePath, query, targetPath);
+          yield {
+            id: uid(),
+            ts: Date.now(),
+            t: "tool.end",
+            agentId: req.role.id,
+            runId: req.runId,
+            ticketId: req.ticket.id,
+            callId: call.id,
+            ok: true,
+            preview: `grep "${query}" (${out.split("\n").length} lines)`,
+          };
+          observations.push(`Grep results for "${query}":\n${out}`);
         } else if (call.tool === "run_command" || call.tool === "bash") {
           const command = call.args["command"] ?? "";
           const policy = evaluateCommandPolicy(

@@ -38,8 +38,14 @@ async function invokeAnthropic(args: {
     },
     body: JSON.stringify({
       model: args.model,
-      max_tokens: 2048,
-      system: args.systemPrompt,
+      max_tokens: 4096,
+      system: [
+        {
+          type: "text",
+          text: args.systemPrompt,
+          cache_control: { type: "ephemeral" },
+        },
+      ],
       messages: args.messages,
     }),
     signal: args.signal,

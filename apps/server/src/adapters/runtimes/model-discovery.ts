@@ -57,6 +57,7 @@ function buildScrubbedEnv(): NodeJS.ProcessEnv {
   for (const keyName of SCRUBBED_SECRET_ENV_KEYS) {
     delete env[keyName];
   }
+  env["JCODE_RUN_MCP_WAIT_MS"] = "0";
   return env;
 }
 
@@ -147,7 +148,16 @@ export function createModelDiscoveryAdapter(
         const jcodeProvider = cfg?.jcodeProvider ?? meta.jcodeProvider;
         const { stdout } = await execFileFn(
           binary,
-          ["model", "list", "-p", jcodeProvider, "--json"],
+          [
+            "model",
+            "list",
+            "--quiet",
+            "--no-update",
+            "--no-selfdev",
+            "-p",
+            jcodeProvider,
+            "--json",
+          ],
           { timeout: timeoutMs, env: buildScrubbedEnv() }
         );
         const ids = parseJcodeModelsOutput(stdout);

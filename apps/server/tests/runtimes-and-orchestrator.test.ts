@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -23,9 +24,12 @@ import {
 import {
   clearJcodeAuthStatusCache,
   defaultLineStreamFactory,
+  ensureSlimWorkerJcodeHome,
   JcodeRuntimeAdapter,
+  parseJcodeNdjsonLineToEvents,
   probeJcodeAuthStatus,
 } from "../src/adapters/runtimes/jcode-runtime.ts";
+import { getJcodeToolsFlagForRole } from "../src/domain/roles.ts";
 import {
   createModelDiscoveryAdapter,
 } from "../src/adapters/runtimes/model-discovery.ts";
@@ -1670,4 +1674,241 @@ test("OfficeOrchestrator.resolveApproval clears replayed and fixture approvals e
 
   sys.store.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("Task-completion performance: slim worker JCODE_HOME, role tool flags, NDJSON filtering, and fast post-done exit", async () => {
+  // 1. Role tool flags grant edit, agentgrep, and batch without leaking write/bash to read-only roles.
+  const beTools = getJcodeToolsFlagForRole("be", beRole).split(",");
+  assert.ok(beTools.includes("edit"));
+  assert.ok(beTools.includes("agentgrep"));
+  assert.ok(beTools.includes("batch"));
+  assert.ok(beTools.includes("write"));
+  assert.ok(beTools.includes("bash"));
+
+  const reviewerTools = getJcodeToolsFlagForRole("reviewer", {
+    ...beRole,
+    id: "reviewer",
+    tools: ["read", "grep", "git.diff", "git.log", "review.submit"],
+  }).split(",");
+  assert.ok(reviewerTools.includes("read"));
+  assert.ok(reviewerTools.includes("agentgrep"));
+  assert.ok(reviewerTools.includes("batch"));
+  assert.equal(reviewerTools.includes("write"), false);
+  assert.equal(reviewerTools.includes("edit"), false);
+  assert.equal(reviewerTools.includes("bash"), false);
+
+  // 2. NDJSON parser drops tool_input/tokens noise, maps tool_done, and extracts usage from done without duplicating text.
+  const ctx = {
+    agentId: "be" as const,
+    runId: "r-perf-1",
+    ticketId: "T-PERF",
+    provider: "antigravity" as const,
+    zone: "dev_pod_be",
+  };
+  const streamState = { streamedText: false };
+  assert.deepEqual(
+    parseJcodeNdjsonLineToEvents(
+      JSON.stringify({ type: "tool_input", delta: '{"file_path":"src/math.ts"}' }),
+      ctx,
+      streamState
+    ),
+    []
+  );
+  assert.deepEqual(
+    parseJcodeNdjsonLineToEvents(
+      JSON.stringify({ type: "tokens", input: 1800, output: 12 }),
+      ctx,
+      streamState
+    ),
+    []
+  );
+  const deltaEvents = parseJcodeNdjsonLineToEvents(
+    JSON.stringify({ type: "text_delta", text: "Done." }),
+    ctx,
+    streamState
+  );
+  assert.equal(deltaEvents.length, 1);
+  assert.equal(deltaEvents[0]?.t, "agent.text");
+
+  const toolDoneEvents = parseJcodeNdjsonLineToEvents(
+    JSON.stringify({
+      type: "tool_done",
+      id: "call-42",
+      name: "edit",
+      error: null,
+      output: "Edited src/math.ts",
+    }),
+    ctx,
+    streamState
+  );
+  assert.equal(toolDoneEvents.length, 1);
+  assert.equal(toolDoneEvents[0]?.t, "tool.end");
+  if (toolDoneEvents[0]?.t === "tool.end") {
+    assert.equal(toolDoneEvents[0].ok, true);
+    assert.equal(toolDoneEvents[0].callId, "call-42");
+  }
+
+  const doneEvents = parseJcodeNdjsonLineToEvents(
+    JSON.stringify({
+      type: "done",
+      text: "Done.",
+      usage: { input_tokens: 1850, output_tokens: 45 },
+    }),
+    ctx,
+    streamState
+  );
+  assert.equal(doneEvents.length, 1);
+  assert.equal(doneEvents[0]?.t, "usage");
+  if (doneEvents[0]?.t === "usage") {
+    assert.equal(doneEvents[0].inTok, 1850);
+    assert.equal(doneEvents[0].outTok, 45);
+  }
+
+  // 3. defaultLineStreamFactory finishes promptly after {"type":"done"} even if the child lingers.
+  const t0 = Date.now();
+  const lines: string[] = [];
+  for await (const line of defaultLineStreamFactory({
+    binary: process.execPath,
+    cliArgs: [
+      "-e",
+      'console.log(JSON.stringify({type:"done",text:"ok",usage:{input_tokens:10,output_tokens:2}})); setTimeout(() => {}, 5000);',
+    ],
+    cwd: process.cwd(),
+    env: process.env,
+    signal: new AbortController().signal,
+  })) {
+    lines.push(line);
+  }
+  const elapsed = Date.now() - t0;
+  assert.equal(lines.length, 1);
+  assert.ok(elapsed < 1500, `Expected fast exit after done, took ${elapsed}ms`);
+
+  // 4. ensureSlimWorkerJcodeHome isolates config/mcp/prompt and symlinks OAuth files without copying.
+  const tmpHomeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ao-slim-home-"));
+  const fakeSrc = path.join(tmpHomeRoot, "src");
+  const fakeDst = path.join(tmpHomeRoot, "dst");
+  fs.mkdirSync(fakeSrc, { recursive: true });
+  fs.writeFileSync(path.join(fakeSrc, "antigravity_oauth.json"), '{"token":"secret"}');
+  fs.writeFileSync(path.join(fakeSrc, "mcp.json"), '{"mcpServers":{"slow":{}}}');
+  fs.writeFileSync(path.join(fakeSrc, "prompt-overlay.md"), "HUGE OVERLAY");
+  try {
+    const slimDir = ensureSlimWorkerJcodeHome(fakeSrc, fakeDst);
+    assert.equal(slimDir, fakeDst);
+    assert.ok(fs.lstatSync(path.join(fakeDst, "antigravity_oauth.json")).isSymbolicLink());
+    assert.equal(fs.readFileSync(path.join(fakeDst, "mcp.json"), "utf8").trim(), '{"mcpServers":{}}');
+    assert.equal(fs.existsSync(path.join(fakeDst, "prompt-overlay.md")), false);
+    assert.ok(fs.readFileSync(path.join(fakeDst, "config.toml"), "utf8").includes("prevent_sleep_while_streaming = false"));
+  } finally {
+    fs.rmSync(tmpHomeRoot, { recursive: true, force: true });
+  }
+});
+
+test("GitWorktreeAdapter shares one worktree per ticket across roles and preloads referenced files in getWorkspaceSummary", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ao-shared-wt-"));
+  const repoDir = path.join(tmpRoot, "repo");
+  const wtDir = path.join(tmpRoot, "wt");
+  fs.mkdirSync(path.join(repoDir, "src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(repoDir, "src/math.ts"),
+    "export const add = (a: number, b: number) => a + b;\n"
+  );
+  fs.writeFileSync(
+    path.join(repoDir, "package.json"),
+    JSON.stringify({ name: "demo", scripts: { test: "node --test" } })
+  );
+  execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "ignore" });
+  execFileSync("git", ["config", "user.email", "test@local"], { cwd: repoDir });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
+  execFileSync("git", ["add", "."], { cwd: repoDir });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "ignore" });
+
+  try {
+    const adapter = new GitWorktreeAdapter(repoDir, wtDir);
+    const pmWt = await adapter.ensureWorktree("T-42", "pm");
+    const beWt = await adapter.ensureWorktree("T-42", "be");
+    const qaWt = await adapter.ensureWorktree("T-42", "qa");
+    assert.equal(pmWt.worktreePath, beWt.worktreePath);
+    assert.equal(beWt.worktreePath, qaWt.worktreePath);
+    assert.equal(beWt.branch, "agent/T-42");
+
+    // Edit made by BE is immediately visible to QA and included in getWorkspaceSummary.
+    fs.appendFileSync(
+      path.join(beWt.worktreePath, "src/math.ts"),
+      "export const sub = (a: number, b: number) => a - b;\n"
+    );
+    const summary = await adapter.getWorkspaceSummary(
+      qaWt.worktreePath,
+      "Update src/math.ts to add sub"
+    );
+    assert.ok(summary.files.includes("src/math.ts"));
+    assert.equal(summary.scripts["test"], "node --test");
+    assert.ok(summary.statusShort.some((line) => line.includes("src/math.ts")));
+    assert.equal(summary.referencedFiles?.length, 1);
+    assert.equal(summary.referencedFiles?.[0]?.path, "src/math.ts");
+    assert.ok(summary.referencedFiles?.[0]?.content.includes("sub"));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("AiSdkRuntimeAdapter supports surgical edit and grep tools within worktree", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ao-aisdk-edit-"));
+  fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(tmpDir, "src/calc.ts"),
+    "export function add(a: number, b: number) {\n  return a + b;\n}\n"
+  );
+  const store = new SQLiteOfficeStore(":memory:");
+  store.setSecret("KIMI_API_KEY", "sk-kimi-edit");
+  const workspace = createMemoryWorkspace(tmpDir);
+
+  let turn = 0;
+  const adapter = new AiSdkRuntimeAdapter(store, workspace, async ({ messages }) => {
+    turn++;
+    if (turn === 1) {
+      return {
+        text: "Searching and editing src/calc.ts",
+        toolCalls: [
+          { id: "c-grep", tool: "grep", args: { query: "return a + b" } },
+          {
+            id: "c-edit",
+            tool: "edit",
+            args: {
+              path: "src/calc.ts",
+              old_string: "return a + b;\n}",
+              new_string: "return a + b;\n}\nexport function mul(a: number, b: number) { return a * b; }",
+            },
+          },
+        ],
+        inTok: 100,
+        outTok: 50,
+        costUsd: 0.001,
+      };
+    }
+    const lastObs = messages.at(-1)?.content ?? "";
+    assert.ok(lastObs.includes("src/calc.ts:2"));
+    assert.ok(lastObs.includes("Edited src/calc.ts successfully."));
+    return { text: "Done", toolCalls: [], inTok: 80, outTok: 10, costUsd: 0.0005 };
+  });
+
+  try {
+    for await (const _ev of adapter.run({
+      runId: "r-edit-1",
+      ticket: sampleTicket,
+      role: beRole,
+      provider: "kimi_code",
+      runtime: "ai-sdk",
+      prompt: "Add mul to src/calc.ts",
+      worktreePath: tmpDir,
+      signal: new AbortController().signal,
+      requestApproval: async () => true,
+    })) {
+      // consume events
+    }
+    const updated = fs.readFileSync(path.join(tmpDir, "src/calc.ts"), "utf8");
+    assert.ok(updated.includes("export function mul"));
+  } finally {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
