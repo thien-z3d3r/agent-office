@@ -1,17 +1,22 @@
 import React from "react";
 import type { AgentRoleId } from "@agent-office/protocol";
 import { Badge } from "@astryxdesign/core/Badge";
+import { Kbd } from "@astryxdesign/core/Kbd";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
-import { Boxes, Workflow } from "lucide-react";
+import { Boxes, Search, Workflow } from "lucide-react";
 import { useOfficeStore } from "../store/office-store.ts";
 import { HudDock, type HudDockProps } from "./HudDock.tsx";
 
-export type TopBarProps = HudDockProps;
+export interface TopBarProps extends HudDockProps {
+  onOpenCommandPalette: () => void;
+}
 
 export const TopBar: React.FC<TopBarProps> = React.memo((props) => {
   const connected = useOfficeStore((s) => s.connected);
   const rolesCount = useOfficeStore((s) => s.roles.length);
-  const vaultConnected = useOfficeStore((s) => Boolean(s.vaultStatus?.connected));
+  const vaultConnected = useOfficeStore((s) =>
+    Boolean(s.vaultStatus?.connected)
+  );
   const latestPipelineStage = useOfficeStore((s) => {
     let latestStage: string | null = null;
     let latestTs = -1;
@@ -57,24 +62,37 @@ export const TopBar: React.FC<TopBarProps> = React.memo((props) => {
         />
 
         <span className="hud-brand-meta" title="Active sub-agents in office">
-          {activeWorkersCount}/{rolesCount} active
+          {activeWorkersCount}/{rolesCount}
         </span>
 
         <button
           type="button"
           className="hud-pipeline-pill"
           data-connected={vaultConnected ? "true" : "false"}
-          title="Open Full AI Agent Pipeline Board & Obsidian Vault KPIs"
+          title="Open Full AI Agent Pipeline Studio & Obsidian Vault KPIs"
           onClick={props.onOpenPipeline}
         >
           <Workflow size={12} strokeWidth={2.2} aria-hidden="true" />
-          <span>{latestPipelineStage ?? (vaultConnected ? "Vault v2" : "Pipeline")}</span>
+          <span>
+            {latestPipelineStage ?? (vaultConnected ? "Vault v2" : "Pipeline")}
+          </span>
         </button>
 
         {approvalsCount > 0 && (
           <Badge variant="error" label={`${approvalsCount} waiting`} />
         )}
       </div>
+
+      <button
+        type="button"
+        className="hud-surface studio-spotlight-pill"
+        onClick={props.onOpenCommandPalette}
+        title="Open Studio Command Palette (Ctrl+K / Cmd+K)"
+      >
+        <Search size={13} strokeWidth={2.2} aria-hidden="true" />
+        <span>Commands &amp; Agents</span>
+        <Kbd keys="⌘K" />
+      </button>
 
       <HudDock {...props} />
     </header>

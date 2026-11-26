@@ -15,7 +15,6 @@ import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Icon } from "@astryxdesign/core/Icon";
-import { ProgressBar } from "@astryxdesign/core/ProgressBar";
 import { Selector } from "@astryxdesign/core/Selector";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
@@ -36,6 +35,7 @@ import {
 } from "lucide-react";
 import { useOfficeStore } from "../store/office-store.ts";
 import { ModalDialog } from "./ModalDialog.tsx";
+import { RingGauge } from "./RingGauge.tsx";
 
 export interface PipelineBoardModalProps {
   open: boolean;
@@ -432,36 +432,60 @@ const PipelineBoardModalContent: React.FC<{
     >
       {activeTab === "flow" && (
         <div id="pipeline-panel-flow" role="tabpanel">
-          <VStack gap={4}>
+          <VStack gap={3}>
             <div className="pipeline-kpi-strip">
-              <div className="pipeline-kpi-tile">
-                <span className="inspector-meta-label">Smart Zone (&lt;40%)</span>
-                <span className="pipeline-kpi-value">
-                  {activePipeline ? `${activePipeline.contextUsagePct}%` : "Ready"}
-                </span>
-                <ProgressBar
-                  label="Smart Zone context"
-                  isLabelHidden
+              <div className="pipeline-kpi-tile studio-kpi-with-ring">
+                <RingGauge
                   value={activePipeline?.contextUsagePct ?? 12}
-                  max={100}
-                  variant={
+                  size={44}
+                  strokeWidth={4}
+                  tone={
                     (activePipeline?.contextUsagePct ?? 0) > 65
                       ? "error"
                       : (activePipeline?.contextUsagePct ?? 0) > 40
                         ? "warning"
                         : "success"
                   }
+                  centerLabel={
+                    activePipeline ? `${activePipeline.contextUsagePct}%` : "OK"
+                  }
+                  ariaLabel="Smart Zone context percentage"
                 />
+                <div className="studio-kpi-copy">
+                  <span className="inspector-meta-label">Smart Zone</span>
+                  <span className="pipeline-kpi-value">
+                    {activePipeline ? `${activePipeline.contextUsagePct}%` : "Ready"}
+                  </span>
+                  <span className="hud-row-sub">Target &lt; 40%</span>
+                </div>
               </div>
 
-              <div className="pipeline-kpi-tile">
-                <span className="inspector-meta-label">Prompt Cache Hit</span>
-                <span className="pipeline-kpi-value">
-                  {activePipeline
-                    ? `${activePipeline.cacheHitPct.toFixed(1)}%`
-                    : `${vaultStatus?.kpis.cloudAvgCacheHitPct ?? 75.3}%`}
-                </span>
-                <span className="hud-row-sub">Target &gt;= 70% static prefix</span>
+              <div className="pipeline-kpi-tile studio-kpi-with-ring">
+                <RingGauge
+                  value={
+                    activePipeline
+                      ? activePipeline.cacheHitPct
+                      : vaultStatus?.kpis.cloudAvgCacheHitPct ?? 75.3
+                  }
+                  size={44}
+                  strokeWidth={4}
+                  tone="accent"
+                  centerLabel={`${Math.round(
+                    activePipeline
+                      ? activePipeline.cacheHitPct
+                      : vaultStatus?.kpis.cloudAvgCacheHitPct ?? 75.3
+                  )}%`}
+                  ariaLabel="Prompt cache hit percentage"
+                />
+                <div className="studio-kpi-copy">
+                  <span className="inspector-meta-label">Cache Hit</span>
+                  <span className="pipeline-kpi-value">
+                    {activePipeline
+                      ? `${activePipeline.cacheHitPct.toFixed(1)}%`
+                      : `${(vaultStatus?.kpis.cloudAvgCacheHitPct ?? 75.3).toFixed(1)}%`}
+                  </span>
+                  <span className="hud-row-sub">Static prefix</span>
+                </div>
               </div>
 
               <div className="pipeline-kpi-tile">
@@ -494,41 +518,41 @@ const PipelineBoardModalContent: React.FC<{
               </div>
 
               <div className="pipeline-kpi-tile">
-                <span className="inspector-meta-label">Dual QA/QC Verdict</span>
+                <span className="inspector-meta-label">Dual QA/QC</span>
                 <span className="pipeline-kpi-value">
                   {activePipeline?.qaVerdict ?? "STANDBY"}
                 </span>
                 <span className="hud-row-sub">
                   {pipelineCanvas
-                    ? `${pipelineCanvas.nodes.length} canvas nodes · ${pipelineCanvas.edges.length} edges`
-                    : "Stage 8A QC + 8B Fresh QA"}
+                    ? `${pipelineCanvas.nodes.length} nodes · ${pipelineCanvas.edges.length} edges`
+                    : "Stage 8A QC + 8B QA"}
                 </span>
               </div>
             </div>
 
             <div
-              className="pipeline-flow-board"
+              className="pipeline-flow-board studio-dot-canvas"
               data-live-pulse={hasActiveFlow ? "true" : "false"}
             >
               <svg
                 className="pipeline-flow-rail"
-                viewBox="0 0 840 18"
+                viewBox="0 0 840 16"
                 preserveAspectRatio="none"
                 aria-hidden="true"
               >
-                <line
-                  x1="28"
-                  y1="9"
-                  x2="812"
-                  y2="9"
+                <path
+                  d="M 24 8 C 140 8, 160 8, 280 8 S 440 8, 560 8 S 700 8, 816 8"
+                  fill="none"
                   className="pipeline-rail-base"
                 />
+                <circle cx="110" cy="8" r="3.5" className="pipeline-rail-node" />
+                <circle cx="320" cy="8" r="3.5" className="pipeline-rail-node" />
+                <circle cx="530" cy="8" r="3.5" className="pipeline-rail-node" />
+                <circle cx="740" cy="8" r="3.5" className="pipeline-rail-node" />
                 {hasActiveFlow && (
-                  <line
-                    x1="28"
-                    y1="9"
-                    x2="812"
-                    y2="9"
+                  <path
+                    d="M 24 8 C 140 8, 160 8, 280 8 S 440 8, 560 8 S 700 8, 816 8"
+                    fill="none"
                     className="pipeline-rail-pulse"
                   />
                 )}
@@ -695,28 +719,58 @@ const PipelineBoardModalContent: React.FC<{
             {vaultStatus?.connected && (
               <>
                 <div className="pipeline-kpi-strip">
-                  <div className="pipeline-kpi-tile">
-                    <span className="inspector-meta-label">First-Pass QA</span>
-                    <span className="pipeline-kpi-value">
-                      {vaultStatus.kpis.firstPassQaRatePct.toFixed(0)}%
-                    </span>
-                    <span className="hud-row-sub">Target &gt;= 85%</span>
+                  <div className="pipeline-kpi-tile studio-kpi-with-ring">
+                    <RingGauge
+                      value={vaultStatus.kpis.firstPassQaRatePct}
+                      size={44}
+                      strokeWidth={4}
+                      tone="success"
+                      centerLabel={`${Math.round(vaultStatus.kpis.firstPassQaRatePct)}%`}
+                      ariaLabel="First-pass QA rate"
+                    />
+                    <div className="studio-kpi-copy">
+                      <span className="inspector-meta-label">First-Pass QA</span>
+                      <span className="pipeline-kpi-value">
+                        {vaultStatus.kpis.firstPassQaRatePct.toFixed(0)}%
+                      </span>
+                      <span className="hud-row-sub">Target &gt;= 85%</span>
+                    </div>
                   </div>
 
-                  <div className="pipeline-kpi-tile">
-                    <span className="inspector-meta-label">Cloud Cache Hit</span>
-                    <span className="pipeline-kpi-value">
-                      {vaultStatus.kpis.cloudAvgCacheHitPct.toFixed(1)}%
-                    </span>
-                    <span className="hud-row-sub">Target &gt;= 70%</span>
+                  <div className="pipeline-kpi-tile studio-kpi-with-ring">
+                    <RingGauge
+                      value={vaultStatus.kpis.cloudAvgCacheHitPct}
+                      size={44}
+                      strokeWidth={4}
+                      tone="accent"
+                      centerLabel={`${Math.round(vaultStatus.kpis.cloudAvgCacheHitPct)}%`}
+                      ariaLabel="Cloud cache hit percentage"
+                    />
+                    <div className="studio-kpi-copy">
+                      <span className="inspector-meta-label">Cloud Cache</span>
+                      <span className="pipeline-kpi-value">
+                        {vaultStatus.kpis.cloudAvgCacheHitPct.toFixed(1)}%
+                      </span>
+                      <span className="hud-row-sub">Target &gt;= 70%</span>
+                    </div>
                   </div>
 
-                  <div className="pipeline-kpi-tile">
-                    <span className="inspector-meta-label">Smart-Zone OK</span>
-                    <span className="pipeline-kpi-value">
-                      {vaultStatus.kpis.smartZoneCompliancePct.toFixed(0)}%
-                    </span>
-                    <span className="hud-row-sub">Context &lt; 40%-65%</span>
+                  <div className="pipeline-kpi-tile studio-kpi-with-ring">
+                    <RingGauge
+                      value={vaultStatus.kpis.smartZoneCompliancePct}
+                      size={44}
+                      strokeWidth={4}
+                      tone="success"
+                      centerLabel={`${Math.round(vaultStatus.kpis.smartZoneCompliancePct)}%`}
+                      ariaLabel="Smart Zone compliance"
+                    />
+                    <div className="studio-kpi-copy">
+                      <span className="inspector-meta-label">Smart Zone</span>
+                      <span className="pipeline-kpi-value">
+                        {vaultStatus.kpis.smartZoneCompliancePct.toFixed(0)}%
+                      </span>
+                      <span className="hud-row-sub">&lt; 40%-65%</span>
+                    </div>
                   </div>
 
                   <div className="pipeline-kpi-tile">

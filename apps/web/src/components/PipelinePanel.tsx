@@ -10,7 +10,6 @@ import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Icon } from "@astryxdesign/core/Icon";
-import { ProgressBar } from "@astryxdesign/core/ProgressBar";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Step, Stepper } from "@astryxdesign/core/Stepper";
 import { Text } from "@astryxdesign/core/Text";
@@ -23,6 +22,7 @@ import {
   Workflow,
 } from "lucide-react";
 import { useOfficeStore } from "../store/office-store.ts";
+import { RingGauge } from "./RingGauge.tsx";
 
 export interface PipelinePanelProps {
   onInspectRole: (roleId: AgentRoleId) => void;
@@ -151,75 +151,73 @@ export const PipelinePanel: React.FC<PipelinePanelProps> = React.memo(
             />
           ) : (
             <div className="pipeline-drawer-stack">
-              <div className="pipeline-telemetry-card">
-                <div className="pipeline-telemetry-head">
-                  <HStack gap={1.5} vAlign="center">
-                    <Text type="label" weight="semibold">
-                      {activePipeline.ticketId}
-                    </Text>
-                    <span className="hud-mono-tag">
-                      {activePipeline.riskTier}/{activePipeline.autonomyLevel}
-                    </span>
-                  </HStack>
-
-                  {activePipeline.qaVerdict === "PASS" ? (
-                    <Badge variant="success" label="QA PASS" />
-                  ) : activePipeline.qaVerdict === "CRITICAL_FAIL" ? (
-                    <Badge variant="error" label="CRITICAL" />
-                  ) : activePipeline.qaVerdict === "MINOR_FAIL" ? (
-                    <Badge variant="warning" label="MINOR FAIL" />
-                  ) : (
-                    <Badge variant="orange" label={activePipeline.currentStage} />
-                  )}
-                </div>
-
-                <div className="pipeline-meter-row">
-                  <HStack gap={2} vAlign="center" hAlign="between">
-                    <span className="pipeline-meter-label">
-                      Smart Zone Context
-                    </span>
-                    <span className="pipeline-meter-val">
-                      {activePipeline.contextUsagePct}% · Cache{" "}
-                      {activePipeline.cacheHitPct.toFixed(0)}%
-                    </span>
-                  </HStack>
-                  <ProgressBar
-                    label="Context Smart Zone usage"
-                    isLabelHidden
+              <div className="pipeline-telemetry-card studio-hero-telemetry">
+                <div className="studio-telemetry-top">
+                  <RingGauge
                     value={activePipeline.contextUsagePct}
-                    max={100}
-                    variant={
+                    size={54}
+                    strokeWidth={4.5}
+                    tone={
                       activePipeline.contextUsagePct > 65
                         ? "error"
                         : activePipeline.contextUsagePct > 40
                           ? "warning"
                           : "success"
                     }
+                    centerLabel={`${activePipeline.contextUsagePct}%`}
+                    ariaLabel={`Smart Zone context ${activePipeline.contextUsagePct}%`}
                   />
-                </div>
 
-                <div className="pipeline-shield-line">
-                  <Icon
-                    icon={
-                      activePipeline.lethalTrifectaClear
-                        ? ShieldCheck
-                        : ShieldAlert
-                    }
-                    size="xsm"
-                    color={
-                      activePipeline.lethalTrifectaClear ? "success" : "error"
-                    }
-                  />
-                  <span>
-                    {activePipeline.lethalTrifectaClear
-                      ? "Lethal Trifecta CLEAR"
-                      : "Lethal Trifecta GUARDED"}
-                  </span>
-                  {activePipeline.obsidianRunId && (
-                    <span className="hud-mono-tag">
-                      {activePipeline.obsidianRunId}
+                  <div className="studio-telemetry-details">
+                    <div className="pipeline-telemetry-head">
+                      <HStack gap={1.5} vAlign="center">
+                        <Text type="label" weight="semibold">
+                          {activePipeline.ticketId}
+                        </Text>
+                        <span className="hud-mono-tag">
+                          {activePipeline.riskTier}/{activePipeline.autonomyLevel}
+                        </span>
+                      </HStack>
+
+                      {activePipeline.qaVerdict === "PASS" ? (
+                        <Badge variant="success" label="QA PASS" />
+                      ) : activePipeline.qaVerdict === "CRITICAL_FAIL" ? (
+                        <Badge variant="error" label="CRITICAL" />
+                      ) : activePipeline.qaVerdict === "MINOR_FAIL" ? (
+                        <Badge variant="warning" label="MINOR FAIL" />
+                      ) : (
+                        <Badge variant="orange" label={activePipeline.currentStage} />
+                      )}
+                    </div>
+
+                    <span className="pipeline-meter-val">
+                      Smart Zone &lt;40% · Cache {activePipeline.cacheHitPct.toFixed(1)}%
                     </span>
-                  )}
+
+                    <div className="pipeline-shield-line">
+                      <Icon
+                        icon={
+                          activePipeline.lethalTrifectaClear
+                            ? ShieldCheck
+                            : ShieldAlert
+                        }
+                        size="xsm"
+                        color={
+                          activePipeline.lethalTrifectaClear ? "success" : "error"
+                        }
+                      />
+                      <span>
+                        {activePipeline.lethalTrifectaClear
+                          ? "Trifecta CLEAR"
+                          : "Trifecta GUARDED"}
+                      </span>
+                      {activePipeline.obsidianRunId && (
+                        <span className="hud-mono-tag">
+                          {activePipeline.obsidianRunId}
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 </div>
 
                 {activePipeline.routedSkills.length > 0 && (

@@ -1,4 +1,12 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { AgentRoleId } from "@agent-office/protocol";
 import { Theme } from "@astryxdesign/core/theme";
 import "./styles/office.css";
@@ -13,10 +21,33 @@ import { ErrorBanner } from "./components/ErrorBanner.tsx";
 import { SidePanel, type DrawerTab } from "./components/SidePanel.tsx";
 import { EventFeed } from "./components/EventFeed.tsx";
 import { ApprovalDock } from "./components/ApprovalDock.tsx";
-import { DispatchTicketModal } from "./components/DispatchTicketModal.tsx";
-import { AgentInspectorModal } from "./components/AgentInspectorModal.tsx";
-import { ProvidersModal } from "./components/ProvidersModal.tsx";
-import { PipelineBoardModal } from "./components/PipelineBoardModal.tsx";
+import { PipelineDock } from "./components/PipelineDock.tsx";
+
+const DispatchTicketModal = lazy(() =>
+  import("./components/DispatchTicketModal.tsx").then((m) => ({
+    default: m.DispatchTicketModal,
+  }))
+);
+const AgentInspectorModal = lazy(() =>
+  import("./components/AgentInspectorModal.tsx").then((m) => ({
+    default: m.AgentInspectorModal,
+  }))
+);
+const PipelineBoardModal = lazy(() =>
+  import("./components/PipelineBoardModal.tsx").then((m) => ({
+    default: m.PipelineBoardModal,
+  }))
+);
+const ProvidersModal = lazy(() =>
+  import("./components/ProvidersModal.tsx").then((m) => ({
+    default: m.ProvidersModal,
+  }))
+);
+const CommandPaletteModal = lazy(() =>
+  import("./components/CommandPaletteModal.tsx").then((m) => ({
+    default: m.CommandPaletteModal,
+  }))
+);
 
 export type CameraPreset = "overview" | "meeting" | "telescope";
 
@@ -42,6 +73,7 @@ export const App: React.FC = () => {
   const [dispatchModalOpen, setDispatchModalOpen] = useState(false);
   const [inspectorModalOpen, setInspectorModalOpen] = useState(false);
   const [pipelineModalOpen, setPipelineModalOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   const stageMainRef = useRef<HTMLElement>(null);
   const hudRef = useRef<HTMLDivElement>(null);
@@ -50,6 +82,7 @@ export const App: React.FC = () => {
     dispatchModalOpen ||
     inspectorModalOpen ||
     pipelineModalOpen ||
+    paletteOpen ||
     settingsOpen;
   const stageInert = anyModalOpen || !sceneReady;
   const hudInert = stageInert || cameraPreset === "telescope";
@@ -78,14 +111,18 @@ export const App: React.FC = () => {
   }, [stageInert, hudInert]);
 
   useEffect(() => {
-    if (cameraPreset !== "telescope" || anyModalOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === "Escape" && cameraPreset === "telescope" && !anyModalOpen) {
         setCameraPreset("overview");
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onGlobalKey);
+    return () => window.removeEventListener("keydown", onGlobalKey);
   }, [cameraPreset, anyModalOpen]);
 
   const openAgentInspector = useCallback(
@@ -155,6 +192,14 @@ export const App: React.FC = () => {
     setPipelineModalOpen(false);
   }, []);
 
+  const handleOpenPalette = useCallback(() => {
+    setPaletteOpen(true);
+  }, []);
+
+  const handleClosePalette = useCallback(() => {
+    setPaletteOpen(false);
+  }, []);
+
   return (
     <Theme theme={themes[defaultThemeSlug]} mode={nightMode ? "dark" : "light"}>
       <div
@@ -206,6 +251,7 @@ export const App: React.FC = () => {
             onOpenDrawerTab={handleOpenDrawerTab}
             onOpenDispatch={handleOpenDispatch}
             onOpenPipeline={handleOpenPipeline}
+            onOpenCommandPalette={handleOpenPalette}
           />
 
           <ErrorBanner />
@@ -222,26 +268,50 @@ export const App: React.FC = () => {
 
           <EventFeed />
 
+          <PipelineDock
+            onOpenBoard={handleOpenPipeline}
+            onOpenCommandPalette={handleOpenPalette}
+            onInspectRole={openAgentInspector}
+          />
+
           <ApprovalDock />
         </div>
 
-        <DispatchTicketModal
-          open={dispatchModalOpen}
-          onClose={handleCloseDispatch}
-        />
+        <Suspense fallback={null}>
+          {dispatchModalOpen && (
+            <DispatchTicketModal open onClose={handleCloseDispatch} />
+          )}
 
-        <AgentInspectorModal
-          open={inspectorModalOpen}
-          onClose={handleCloseInspector}
-        />
+          {inspectorModalOpen && (
+            <AgentInspectorModal open onClose={handleCloseInspector} />
+          )}
 
-        <PipelineBoardModal
-          open={pipelineModalOpen}
-          onClose={handleClosePipeline}
-          onInspectRole={openAgentInspector}
-        />
+          {pipelineModalOpen && (
+            <PipelineBoardModal
+              open
+              onClose={handleClosePipeline}
+              onInspectRole={openAgentInspector}
+            />
+          )}
 
-        <ProvidersModal open={settingsOpen} onClose={handleCloseSettings} />
+          {settingsOpen && (
+            <ProvidersModal open onClose={handleCloseSettings} />
+          )}
+
+          {paletteOpen && (
+            <CommandPaletteModal
+              open
+              nightMode={nightMode}
+              onClose={handleClosePalette}
+              onOpenDispatch={handleOpenDispatch}
+              onOpenPipeline={handleOpenPipeline}
+              onInspectRole={openAgentInspector}
+              onSelectCameraPreset={handleSelectCameraPreset}
+              onToggleNightMode={handleToggleNightMode}
+              onToggleDrawer={handleToggleDrawer}
+            />
+          )}
+        </Suspense>
       </div>
     </Theme>
   );
