@@ -1,14 +1,97 @@
 import type {
   AgentEvent,
   AgentRoleId,
+  AutonomyLevel,
+  CompoundLessonEntry,
   ModelsCatalogResponse,
   OfficeStateSnapshot,
+  PipelineProfile,
+  PipelineRunState,
   ProviderId,
   ProviderModelCatalog,
+  RiskTier,
   RoleConfig,
   RuntimeKind,
   TicketSize,
 } from "@agent-office/protocol";
+
+export interface ObsidianRunSummary {
+  runId: string;
+  title: string;
+  file: string;
+  profile: PipelineProfile;
+  status: string;
+  riskTier: string;
+  autonomyLevel: string;
+  modelPrimary: string;
+  tokensTotal: number;
+  cacheHitPct: number;
+  smartZoneOk: boolean;
+  costUsd: number;
+  qaVerdict: string;
+  updated: string;
+}
+
+export interface ObsidianVaultKpis {
+  totalRuns: number;
+  cloudRuns: number;
+  localRuns: number;
+  firstPassQaRatePct: number;
+  cloudAvgCacheHitPct: number;
+  localOffloadRatioPct: number;
+  smartZoneCompliancePct: number;
+  totalCostUsd: number;
+}
+
+export interface ObsidianCompoundLesson {
+  date: string;
+  category: string;
+  runId?: string;
+  lesson: string;
+}
+
+export interface ObsidianVaultStatus {
+  connected: boolean;
+  workflowDir: string;
+  workflowVersion: string;
+  canvasCount: number;
+  moduleCount: number;
+  kpis: ObsidianVaultKpis;
+  recentRuns: ObsidianRunSummary[];
+  recentLessons: ObsidianCompoundLesson[];
+}
+
+export interface PipelineStatusResponse {
+  vault: ObsidianVaultStatus;
+  pipelines: Record<string, PipelineRunState>;
+  compoundLessons: CompoundLessonEntry[];
+}
+
+export interface ObsidianCanvasNode {
+  id: string;
+  type: string;
+  summary: string;
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color?: string;
+}
+
+export interface ObsidianCanvasEdge {
+  id: string;
+  fromNode: string;
+  toNode: string;
+  label?: string;
+}
+
+export interface ObsidianCanvasGraph {
+  name: string;
+  path: string;
+  nodes: ObsidianCanvasNode[];
+  edges: ObsidianCanvasEdge[];
+}
 
 export interface JcodeAuthInfo {
   provider: string;
@@ -32,9 +115,17 @@ export interface SubmitTicketInput {
   size: TicketSize;
   authorRole: "fe" | "be";
   mode: "scripted" | "live";
+  pipelineProfile?: PipelineProfile;
+  riskTier?: RiskTier;
+  autonomyLevel?: AutonomyLevel;
+  syncObsidian?: boolean;
 }
 
-export type FixtureName = "s-ticket" | "l-ticket-handoff" | "escalation";
+export type FixtureName =
+  | "s-ticket"
+  | "l-ticket-handoff"
+  | "escalation"
+  | "full-ai-pipeline";
 
 async function readApiError(res: Response): Promise<string> {
   try {
@@ -128,6 +219,44 @@ export async function postStandup(): Promise<void> {
 
 export async function postFixture(name: FixtureName): Promise<void> {
   await ensureOk(await fetch(`/api/fixtures/${name}`, { method: "POST" }));
+}
+
+export async function fetchPipelineStatus(): Promise<PipelineStatusResponse> {
+  const res = await ensureOk(await fetch("/api/pipeline/status"));
+  return (await res.json()) as PipelineStatusResponse;
+}
+
+export async function fetchPipelineCanvas(
+  profile: "cloud" | "local" = "cloud"
+): Promise<{
+  connected: boolean;
+  profile: "cloud" | "local";
+  canvas: ObsidianCanvasGraph | null;
+}> {
+  const res = await ensureOk(
+    await fetch(`/api/pipeline/canvas?profile=${profile}`)
+  );
+  return (await res.json()) as {
+    connected: boolean;
+    profile: "cloud" | "local";
+    canvas: ObsidianCanvasGraph | null;
+  };
+}
+
+export async function postCompoundLesson(input: {
+  ticketId?: string;
+  runId?: string;
+  category: string;
+  lesson: string;
+}): Promise<{ ok: boolean; syncedToObsidian: boolean }> {
+  const res = await ensureOk(
+    await fetch("/api/pipeline/lessons", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+    })
+  );
+  return (await res.json()) as { ok: boolean; syncedToObsidian: boolean };
 }
 
 export type ProviderChangedEvent = Extract<

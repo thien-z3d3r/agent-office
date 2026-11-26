@@ -1,9 +1,16 @@
 import React, { useEffect, useMemo, useState } from "react";
-import type { TicketSize } from "@agent-office/protocol";
+import type {
+  PipelineProfile,
+  RiskTier,
+  TicketSize,
+} from "@agent-office/protocol";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
+import { HStack } from "@astryxdesign/core/HStack";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Selector } from "@astryxdesign/core/Selector";
+import { Switch } from "@astryxdesign/core/Switch";
+import { Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { VStack } from "@astryxdesign/core/VStack";
@@ -34,6 +41,7 @@ const DispatchTicketModalContent: React.FC<{ onClose: () => void }> = ({
   const roleOverrideCount = useOfficeStore((s) =>
     countRoleModelOverrides(s.snapshot.roleModels)
   );
+  const vaultConnected = useOfficeStore((s) => Boolean(s.vaultStatus?.connected));
   const submitTicket = useOfficeStore((s) => s.submitTicket);
   const clearError = useOfficeStore((s) => s.clearError);
   const effectiveDefaultModel = resolveEffectiveDefaultModel(
@@ -46,9 +54,13 @@ const DispatchTicketModalContent: React.FC<{ onClose: () => void }> = ({
   const [description, setDescription] = useState(
     "Implement multiply(a, b) with strict TypeScript types and unit verification."
   );
-  const [size, setSize] = useState<TicketSize>("S");
+  const [size, setSize] = useState<TicketSize>("L");
   const [authorRole, setAuthorRole] = useState<"fe" | "be">("be");
   const [mode, setMode] = useState<"scripted" | "live">("scripted");
+  const [pipelineProfile, setPipelineProfile] =
+    useState<PipelineProfile>("full-cloud-agent");
+  const [riskTier, setRiskTier] = useState<RiskTier>("L2");
+  const [syncObsidian, setSyncObsidian] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitFeedback, setSubmitFeedback] = useState<string | null>(null);
 
@@ -112,6 +124,43 @@ const DispatchTicketModalContent: React.FC<{ onClose: () => void }> = ({
     [activeProvider, activeRuntime, effectiveDefaultModel, roleOverrideCount]
   );
 
+  const pipelineProfileOptions = useMemo(
+    () => [
+      {
+        value: "full-cloud-agent",
+        label: "Full Cloud Agent v2.0 (S0-S9)",
+        description: "RPI + FIC Smart Zone + Dual QA/QC + Compound Loop",
+      },
+      {
+        value: "local-model-lean",
+        label: "Local Model Lean (32k)",
+        description: "Strict XML contract & zero-cost local offload",
+      },
+    ],
+    []
+  );
+
+  const riskOptions = useMemo(
+    () => [
+      {
+        value: "L1",
+        label: "L1 · Local Dev (A2)",
+        description: "Low-risk local edits with automated tests",
+      },
+      {
+        value: "L2",
+        label: "L2 · PR / Staging (A3)",
+        description: "Standard feature with Dual QA/QC & Director merge gate",
+      },
+      {
+        value: "L3",
+        label: "L3 · High-Risk / Guarded (A4)",
+        description: "Strict Lethal Trifecta & rollback checkpoint enforcement",
+      },
+    ],
+    []
+  );
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedTitle = title.trim();
@@ -129,6 +178,9 @@ const DispatchTicketModalContent: React.FC<{ onClose: () => void }> = ({
       size,
       authorRole,
       mode,
+      pipelineProfile,
+      riskTier,
+      syncObsidian: syncObsidian || mode === "live",
     });
     setSubmitting(false);
 
@@ -214,6 +266,24 @@ const DispatchTicketModalContent: React.FC<{ onClose: () => void }> = ({
             />
           </div>
 
+          <div className="modal-grid-2">
+            <Selector
+              label="Pipeline Profile"
+              width="100%"
+              value={pipelineProfile}
+              options={pipelineProfileOptions}
+              onChange={(val) => setPipelineProfile(val as PipelineProfile)}
+            />
+
+            <Selector
+              label="Governance Risk Tier"
+              width="100%"
+              value={riskTier}
+              options={riskOptions}
+              onChange={(val) => setRiskTier(val as RiskTier)}
+            />
+          </div>
+
           <Selector
             label="Execution Runtime"
             width="100%"
@@ -221,6 +291,18 @@ const DispatchTicketModalContent: React.FC<{ onClose: () => void }> = ({
             options={modeOptions}
             onChange={(val) => setMode(val as "scripted" | "live")}
           />
+
+          <HStack gap={2} vAlign="center" hAlign="between">
+            <Switch
+              size="sm"
+              label="Sync Run Note & Compound Lesson to Obsidian Vault"
+              value={syncObsidian || mode === "live"}
+              onChange={setSyncObsidian}
+            />
+            <Text type="supporting">
+              {vaultConnected ? "Vault connected" : "Local fallback"}
+            </Text>
+          </HStack>
         </VStack>
       </form>
     </ModalDialog>

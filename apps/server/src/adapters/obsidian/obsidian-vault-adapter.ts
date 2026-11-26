@@ -227,10 +227,13 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
     );
     const qaPassed = qaMeasured.filter((r) => r.qaVerdict === "PASS");
     const smartZoneCount = runs.filter((r) => r.smartZoneOk).length;
+    const measuredCloudRuns = cloudRunsList.filter(
+      (r) => r.tokensTotal > 0 || r.cacheHitPct > 0
+    );
     const cloudCacheAvg =
-      cloudRunsList.length > 0
-        ? cloudRunsList.reduce((acc, r) => acc + r.cacheHitPct, 0) /
-          cloudRunsList.length
+      measuredCloudRuns.length > 0
+        ? measuredCloudRuns.reduce((acc, r) => acc + r.cacheHitPct, 0) /
+          measuredCloudRuns.length
         : 0;
     const totalCostUsd = Number(
       runs.reduce((acc, r) => acc + r.costUsd, 0).toFixed(4)

@@ -16,6 +16,7 @@ import { ApprovalDock } from "./components/ApprovalDock.tsx";
 import { DispatchTicketModal } from "./components/DispatchTicketModal.tsx";
 import { AgentInspectorModal } from "./components/AgentInspectorModal.tsx";
 import { ProvidersModal } from "./components/ProvidersModal.tsx";
+import { PipelineBoardModal } from "./components/PipelineBoardModal.tsx";
 
 export type CameraPreset = "overview" | "meeting" | "telescope";
 
@@ -40,12 +41,16 @@ export const App: React.FC = () => {
 
   const [dispatchModalOpen, setDispatchModalOpen] = useState(false);
   const [inspectorModalOpen, setInspectorModalOpen] = useState(false);
+  const [pipelineModalOpen, setPipelineModalOpen] = useState(false);
 
   const stageMainRef = useRef<HTMLElement>(null);
   const hudRef = useRef<HTMLDivElement>(null);
 
   const anyModalOpen =
-    dispatchModalOpen || inspectorModalOpen || settingsOpen;
+    dispatchModalOpen ||
+    inspectorModalOpen ||
+    pipelineModalOpen ||
+    settingsOpen;
   const stageInert = anyModalOpen || !sceneReady;
   const hudInert = stageInert || cameraPreset === "telescope";
 
@@ -142,6 +147,14 @@ export const App: React.FC = () => {
     setSettingsOpen(false);
   }, [setSettingsOpen]);
 
+  const handleOpenPipeline = useCallback(() => {
+    setPipelineModalOpen(true);
+  }, []);
+
+  const handleClosePipeline = useCallback(() => {
+    setPipelineModalOpen(false);
+  }, []);
+
   return (
     <Theme theme={themes[defaultThemeSlug]} mode={nightMode ? "dark" : "light"}>
       <div
@@ -192,6 +205,7 @@ export const App: React.FC = () => {
             onToggleDrawer={handleToggleDrawer}
             onOpenDrawerTab={handleOpenDrawerTab}
             onOpenDispatch={handleOpenDispatch}
+            onOpenPipeline={handleOpenPipeline}
           />
 
           <ErrorBanner />
@@ -203,6 +217,7 @@ export const App: React.FC = () => {
             onClose={handleCloseDrawer}
             onInspectRole={openAgentInspector}
             onOpenDispatch={handleOpenDispatch}
+            onOpenPipeline={handleOpenPipeline}
           />
 
           <EventFeed />
@@ -218,6 +233,12 @@ export const App: React.FC = () => {
         <AgentInspectorModal
           open={inspectorModalOpen}
           onClose={handleCloseInspector}
+        />
+
+        <PipelineBoardModal
+          open={pipelineModalOpen}
+          onClose={handleClosePipeline}
+          onInspectRole={openAgentInspector}
         />
 
         <ProvidersModal open={settingsOpen} onClose={handleCloseSettings} />

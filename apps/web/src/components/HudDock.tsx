@@ -43,6 +43,7 @@ export interface HudDockProps {
   onToggleDrawer: () => void;
   onOpenDrawerTab: (tab: DrawerTab) => void;
   onOpenDispatch: () => void;
+  onOpenPipeline: () => void;
 }
 
 export const HudDock: React.FC<HudDockProps> = React.memo(
@@ -55,6 +56,7 @@ export const HudDock: React.FC<HudDockProps> = React.memo(
     onToggleDrawer,
     onOpenDrawerTab,
     onOpenDispatch,
+    onOpenPipeline,
   }) => {
     const activeProvider = useOfficeStore((s) => s.snapshot.activeProvider);
     const activeModel = useOfficeStore((s) => s.snapshot.activeModel ?? null);
@@ -93,6 +95,15 @@ export const HudDock: React.FC<HudDockProps> = React.memo(
           title: "Replay Workflows",
           items: [
             {
+              label: "Demo Full AI Pipeline (S0-S9)",
+              description: "RPI, FinOps FIC, Dual QA/QC & Compound",
+              icon: Workflow,
+              onClick: () => {
+                onOpenDrawerTab("pipeline");
+                void replayFixture("full-ai-pipeline");
+              },
+            },
+            {
               label: "Demo S-Ticket",
               description: "Fast single-engineer fix and review",
               icon: Zap,
@@ -104,7 +115,7 @@ export const HudDock: React.FC<HudDockProps> = React.memo(
             {
               label: "Demo 8-Agent Flow",
               description: "Full PM, TL, Dev, QA, Review & DevOps",
-              icon: Workflow,
+              icon: Users,
               onClick: () => {
                 onOpenDrawerTab("tasks");
                 void replayFixture("l-ticket-handoff");
@@ -113,6 +124,12 @@ export const HudDock: React.FC<HudDockProps> = React.memo(
           ],
         },
         { type: "divider" as const },
+        {
+          label: "Pipeline Board & Obsidian KPIs",
+          description: "Inspect S0-S9 flow, Vault runs & lessons",
+          icon: Workflow,
+          onClick: onOpenPipeline,
+        },
         {
           label: "Providers & OAuth",
           description: "Configure credentials and runtimes",
@@ -126,7 +143,7 @@ export const HudDock: React.FC<HudDockProps> = React.memo(
           onClick: () => openSettingsModal("models"),
         },
       ],
-      [onOpenDrawerTab, openSettingsModal, replayFixture]
+      [onOpenDrawerTab, onOpenPipeline, openSettingsModal, replayFixture]
     );
 
     return (

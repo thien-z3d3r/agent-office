@@ -15,9 +15,12 @@ import { DEFAULT_ROLES } from "./default-roles.ts";
 import {
   connectOfficeSocket,
   fetchOfficeSettings,
+  fetchPipelineCanvas,
+  fetchPipelineStatus,
   fetchProviderModels as fetchProviderModelsApi,
   postActiveProvider,
   postApproval,
+  postCompoundLesson,
   postFixture,
   postProviderModels,
   postSecretKey,
@@ -25,11 +28,17 @@ import {
   postTicket,
   type FixtureName,
   type JcodeAuthInfo,
+  type ObsidianCanvasGraph,
+  type ObsidianVaultStatus,
   type SubmitTicketInput,
 } from "./office-transport.ts";
 import type { SettingsTab } from "./provider-catalog.ts";
 
-export type { JcodeAuthInfo } from "./office-transport.ts";
+export type {
+  JcodeAuthInfo,
+  ObsidianCanvasGraph,
+  ObsidianVaultStatus,
+} from "./office-transport.ts";
 
 export interface OfficeStoreState {
   snapshot: OfficeStateSnapshot;
@@ -46,6 +55,9 @@ export interface OfficeStoreState {
   modelCatalogByProvider: Partial<Record<ProviderId, ProviderModelCatalog>>;
   modelCatalogLoading: boolean;
   modelCatalogError: string | null;
+  vaultStatus: ObsidianVaultStatus | null;
+  pipelineCanvas: ObsidianCanvasGraph | null;
+  pipelineLoading: boolean;
   recentEvents: AgentEvent[];
   lastError: string | null;
   modelsError: string | null;
@@ -60,6 +72,14 @@ export interface OfficeStoreState {
   setModelsError: (error: string | null) => void;
   connectSocket: () => () => void;
   fetchSettings: () => Promise<void>;
+  fetchPipelineStatus: () => Promise<void>;
+  fetchPipelineCanvas: (profile?: "cloud" | "local") => Promise<void>;
+  recordCompoundLesson: (input: {
+    ticketId?: string;
+    runId?: string;
+    category: string;
+    lesson: string;
+  }) => Promise<boolean>;
   fetchProviderModels: (
     providerId?: ProviderId,
     refresh?: boolean
@@ -215,6 +235,9 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => {
     modelCatalogByProvider: {},
     modelCatalogLoading: false,
     modelCatalogError: null,
+    vaultStatus: null,
+    pipelineCanvas: null,
+    pipelineLoading: false,
     recentEvents: [],
     lastError: null,
     modelsError: null,
@@ -291,6 +314,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => {
         onOpen: () => {
           set({ connected: true, lastError: null });
           void get().fetchSettings();
+          void get().fetchPipelineStatus();
         },
         onClose: () => {
           commitEvents();
@@ -304,6 +328,8 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => {
               ...createInitialOfficeState(),
               ...state,
               taskTable: state.taskTable ?? {},
+              pipelines: state.pipelines ?? {},
+              compoundLessons: state.compoundLessons ?? [],
               activeProvider: state.activeProvider ?? "antigravity",
               activeRuntime: state.activeRuntime ?? "jcode",
               activeModel: state.activeModel ?? null,
@@ -345,6 +371,38 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => {
         });
       } catch (err) {
         set({ lastError: toErrorMessage(err) });
+      }
+    },
+
+    fetchPipelineStatus: async () => {
+      set({ pipelineLoading: true });
+      try {
+        const data = await fetchPipelineStatus();
+        set({
+          vaultStatus: data.vault,
+          pipelineLoading: false,
+        });
+      } catch {
+        set({ pipelineLoading: false });
+      }
+    },
+
+    fetchPipelineCanvas: async (profile = "cloud") => {
+      try {
+        const data = await fetchPipelineCanvas(profile);
+        set({ pipelineCanvas: data.canvas });
+      } catch {
+      }
+    },
+
+    recordCompoundLesson: async (input) => {
+      try {
+        const res = await postCompoundLesson(input);
+        void get().fetchPipelineStatus();
+        return res.ok;
+      } catch (err) {
+        set({ lastError: toErrorMessage(err) });
+        return false;
       }
     },
 

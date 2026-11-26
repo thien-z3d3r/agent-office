@@ -7,6 +7,7 @@ import { useOfficeStore } from "../store/office-store.ts";
 
 export const SpendPanel: React.FC = React.memo(() => {
   const totalCostUsd = useOfficeStore((s) => s.snapshot.totalCostUsd);
+  const vaultKpis = useOfficeStore((s) => s.vaultStatus?.kpis ?? null);
   const reducedMotion = useOfficeStore((s) => s.reducedMotion);
   const toggleReducedMotion = useOfficeStore((s) => s.toggleReducedMotion);
   const performanceMode = useOfficeStore((s) => s.performanceMode);
@@ -36,6 +37,18 @@ export const SpendPanel: React.FC = React.memo(() => {
         max={100}
         variant={pct > 85 ? "error" : pct > 60 ? "warning" : "success"}
       />
+
+      {vaultKpis && vaultKpis.totalRuns > 0 && (
+        <HStack gap={2} vAlign="center" hAlign="between">
+          <Text type="supporting">
+            QA {vaultKpis.firstPassQaRatePct.toFixed(0)}% · Cache{" "}
+            {vaultKpis.cloudAvgCacheHitPct.toFixed(0)}%
+          </Text>
+          <Text type="supporting" hasTabularNumbers>
+            {vaultKpis.totalRuns} vault runs
+          </Text>
+        </HStack>
+      )}
 
       <HStack gap={3} vAlign="center" hAlign="between">
         <Switch
