@@ -545,6 +545,8 @@ test("stage-runner preserves startedAt < endedAt and coalesces agent.text deltas
         : never,
       tickets: {},
       taskTable: {},
+      pipelines: {},
+      compoundLessons: [],
       approvals: {},
       lastStandup: null,
       totalCostUsd: 0,

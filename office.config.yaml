@@ -10,6 +10,10 @@ office:
   targetRepo: "./sandbox-repo"
   worktreesDir: "./.worktrees"
 
+obsidian:
+  workflowDir: "/home/skadi/Documents/Obsidian Vault/Agentic Workflows"
+  autoSync: true
+
 providers:
   antigravity:
     authMode: "jcode-oauth"

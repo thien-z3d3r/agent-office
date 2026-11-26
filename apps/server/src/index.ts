@@ -11,6 +11,7 @@ import { OfficeOrchestrator } from "./application/orchestrator.ts";
 import type { AgentRuntimePort } from "./ports/index.ts";
 import { SQLiteOfficeStore } from "./adapters/sqlite/sqlite-store.ts";
 import { GitWorktreeAdapter } from "./adapters/git/git-worktree.ts";
+import { ObsidianVaultPipelineAdapter } from "./adapters/obsidian/obsidian-vault-adapter.ts";
 import { ScriptedRuntimeAdapter } from "./adapters/runtimes/scripted-runtime.ts";
 import { JcodeRuntimeAdapter } from "./adapters/runtimes/jcode-runtime.ts";
 import { AiSdkRuntimeAdapter } from "./adapters/runtimes/ai-sdk-runtime.ts";
@@ -32,6 +33,7 @@ export function createOfficeSystem(options?: {
   dbPath?: string;
   configPath?: string;
   stepDelayMs?: number;
+  obsidianWorkflowDir?: string | null;
 }) {
   const config = loadOfficeConfig(options?.configPath);
   const dbPath =
@@ -43,6 +45,11 @@ export function createOfficeSystem(options?: {
   const targetRepo = path.resolve(rootDir, config.office.targetRepo);
   const worktreesDir = path.resolve(rootDir, config.office.worktreesDir);
   const workspace = new GitWorktreeAdapter(targetRepo, worktreesDir);
+  const obsidian = new ObsidianVaultPipelineAdapter(
+    options?.obsidianWorkflowDir !== undefined
+      ? options.obsidianWorkflowDir
+      : config.obsidian?.workflowDir
+  );
 
   const runtimes = new Map<RuntimeKind, AgentRuntimePort>();
   runtimes.set("scripted", new ScriptedRuntimeAdapter(options?.stepDelayMs ?? 120));
@@ -54,12 +61,14 @@ export function createOfficeSystem(options?: {
     store,
     workspace,
     runtimes,
+    obsidian,
   });
 
   return {
     config,
     store,
     workspace,
+    obsidian,
     runtimes,
     orchestrator,
   };

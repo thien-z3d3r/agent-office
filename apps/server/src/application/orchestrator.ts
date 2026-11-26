@@ -6,15 +6,19 @@ import {
   resolveModelForRole,
   type AgentEvent,
   type AgentRoleId,
+  type AutonomyLevel,
   type OfficeConfig,
   type OfficeStateSnapshot,
+  type PipelineProfile,
   type ProviderId,
+  type RiskTier,
   type RoleConfig,
   type RuntimeKind,
   type TaskTableRow,
   type Ticket,
   type TicketSize,
 } from "@agent-office/protocol";
+import { buildInitialPipelineState } from "../domain/pipeline.ts";
 import {
   PROVIDER_METADATA,
   validateRuntimeForProvider,
@@ -24,6 +28,7 @@ import type {
   AgentRuntimePort,
   ApprovalCallbackRequest,
   EventStorePort,
+  ObsidianPipelinePort,
   WorkspacePort,
 } from "../ports/index.ts";
 import {
@@ -44,6 +49,10 @@ export interface SubmitTicketInput {
   authorRole?: "fe" | "be";
   mode?: "scripted" | "live";
   autoApproveMerge?: boolean;
+  pipelineProfile?: PipelineProfile;
+  riskTier?: RiskTier;
+  autonomyLevel?: AutonomyLevel;
+  syncObsidian?: boolean;
 }
 
 export class OfficeOrchestrator {
@@ -51,6 +60,7 @@ export class OfficeOrchestrator {
   private readonly store: EventStorePort;
   private readonly workspace: WorkspacePort;
   private readonly runtimes: Map<RuntimeKind, AgentRuntimePort>;
+  private readonly obsidian: ObsidianPipelinePort | null;
   private readonly subscribers = new Set<(event: AgentEvent) => void>();
   private readonly pendingApprovals = new Map<
     string,
@@ -69,11 +79,13 @@ export class OfficeOrchestrator {
     store: EventStorePort;
     workspace: WorkspacePort;
     runtimes: Map<RuntimeKind, AgentRuntimePort>;
+    obsidian?: ObsidianPipelinePort | null;
   }) {
     this.config = args.config;
     this.store = args.store;
     this.workspace = args.workspace;
     this.runtimes = args.runtimes;
+    this.obsidian = args.obsidian ?? null;
 
     const initialProvider = args.config.activeProvider;
     const initialRuntime =
@@ -118,6 +130,46 @@ export class OfficeOrchestrator {
 
   getConfig(): OfficeConfig {
     return this.config;
+  }
+
+  getObsidianPort(): ObsidianPipelinePort | null {
+    return this.obsidian;
+  }
+
+  async recordCompoundLesson(input: {
+    ticketId?: string;
+    runId?: string;
+    category: string;
+    lesson: string;
+    syncObsidian?: boolean;
+  }): Promise<{ ok: boolean; syncedToObsidian: boolean }> {
+    const lesson = input.lesson.trim();
+    if (!lesson) {
+      return { ok: false, syncedToObsidian: false };
+    }
+    const category = input.category.trim() || "rule";
+    this.emit({
+      id: crypto.randomUUID(),
+      ts: Date.now(),
+      t: "pipeline.lesson",
+      ticketId: input.ticketId,
+      runId: input.runId,
+      category,
+      lesson,
+    });
+    let syncedToObsidian = false;
+    if (this.obsidian && input.syncObsidian !== false) {
+      try {
+        syncedToObsidian = await this.obsidian.appendCompoundLesson({
+          lesson,
+          category,
+          runId: input.runId,
+        });
+      } catch {
+        syncedToObsidian = false;
+      }
+    }
+    return { ok: true, syncedToObsidian };
   }
 
   setActiveProvider(
@@ -287,6 +339,7 @@ export class OfficeOrchestrator {
       store: this.store,
       workspace: this.workspace,
       runtimes: this.runtimes,
+      obsidian: this.obsidian ?? undefined,
       getSnapshot: () => this.state,
       emit: (event) => this.emit(event),
       getRole: (roleId) => this.getRole(roleId),
@@ -377,8 +430,11 @@ export class OfficeOrchestrator {
     const now = Date.now();
     const size: TicketSize = input.size ?? "S";
     const authorRole: "fe" | "be" = input.authorRole ?? "fe";
+    const mode = input.mode ?? "scripted";
+    const pipelineProfile: PipelineProfile =
+      input.pipelineProfile ?? "full-cloud-agent";
 
-    const ticket: Ticket = {
+    let ticket: Ticket = {
       id,
       title: input.title,
       description: input.description,
@@ -389,16 +445,78 @@ export class OfficeOrchestrator {
       reviewRounds: 0,
       qaBounces: 0,
       spentUsd: 0,
+      pipelineProfile,
+      riskTier: input.riskTier,
+      autonomyLevel: input.autonomyLevel,
       comments: [],
       createdAt: now,
       updatedAt: now,
     };
+
+    const initialPipeline = buildInitialPipelineState(ticket, {
+      profile: pipelineProfile,
+      riskTier: input.riskTier,
+      autonomyLevel: input.autonomyLevel,
+      now,
+    });
+
+    const shouldSyncObsidian =
+      Boolean(this.obsidian) &&
+      (input.syncObsidian === true ||
+        (input.syncObsidian !== false &&
+          mode === "live" &&
+          this.config.obsidian?.autoSync !== false));
+
+    if (shouldSyncObsidian && this.obsidian) {
+      try {
+        const primaryModel = resolveModelForRole({
+          provider: this.state.activeProvider,
+          roleId: authorRole,
+          activeModel: this.state.activeModel,
+          roleModels: this.state.roleModels,
+        });
+        const created = await this.obsidian.createRunNote({
+          title: ticket.title,
+          ticketId: ticket.id,
+          profile: initialPipeline.profile,
+          goal: ticket.description || ticket.title,
+          riskTier: initialPipeline.riskTier,
+          autonomyLevel: initialPipeline.autonomyLevel,
+          modelPrimary: primaryModel,
+          budgetCapUsd: this.config.limits.ticketUsd,
+        });
+        if (created) {
+          initialPipeline.obsidianRunId = created.runId;
+          initialPipeline.obsidianRunPath = created.filePath;
+          ticket = {
+            ...ticket,
+            riskTier: initialPipeline.riskTier,
+            autonomyLevel: initialPipeline.autonomyLevel,
+            obsidianRunId: created.runId,
+          };
+        }
+      } catch {
+      }
+    } else {
+      ticket = {
+        ...ticket,
+        riskTier: initialPipeline.riskTier,
+        autonomyLevel: initialPipeline.autonomyLevel,
+      };
+    }
 
     this.emit({
       id: crypto.randomUUID(),
       ts: now,
       t: "ticket.upsert",
       ticket,
+    });
+
+    this.emit({
+      id: crypto.randomUUID(),
+      ts: now,
+      t: "pipeline.upsert",
+      pipeline: initialPipeline,
     });
 
     const rows = this.buildTaskTableForTicket(ticket);
@@ -412,7 +530,7 @@ export class OfficeOrchestrator {
 
     const completion = this.driveTicket(
       ticket.id,
-      input.mode ?? "scripted",
+      mode,
       input.autoApproveMerge ?? false
     );
     return { ticket, completion };

@@ -3,12 +3,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
 import {
+  AutonomyLevelSchema,
+  PipelineProfileSchema,
   ProviderIdSchema,
+  RiskTierSchema,
   RoleModelOverridesSchema,
   RuntimeKindSchema,
   type AgentRoleId,
+  type AutonomyLevel,
+  type PipelineProfile,
   type ProviderId,
   type ProviderModelCatalog,
+  type RiskTier,
   type RuntimeKind,
   type TicketSize,
 } from "@agent-office/protocol";
@@ -279,6 +285,79 @@ export async function startOfficeHttpServer(args: {
         return;
       }
 
+      if (req.method === "GET" && url.pathname === "/api/pipeline/status") {
+        const obsidian = orchestrator.getObsidianPort();
+        const vaultStatus = obsidian
+          ? await obsidian.getVaultStatus()
+          : {
+              connected: false,
+              workflowDir: "",
+              workflowVersion: "2.0.0",
+              canvasCount: 0,
+              moduleCount: 0,
+              kpis: {
+                totalRuns: 0,
+                cloudRuns: 0,
+                localRuns: 0,
+                firstPassQaRatePct: 0,
+                cloudAvgCacheHitPct: 0,
+                localOffloadRatioPct: 0,
+                smartZoneCompliancePct: 0,
+                totalCostUsd: 0,
+              },
+              recentRuns: [],
+              recentLessons: [],
+            };
+        const snap = orchestrator.getSnapshot();
+        sendJson(res, 200, {
+          vault: vaultStatus,
+          pipelines: snap.pipelines,
+          compoundLessons: snap.compoundLessons,
+        });
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/api/pipeline/canvas") {
+        const obsidian = orchestrator.getObsidianPort();
+        const profileParam =
+          url.searchParams.get("profile") === "local" ? "local" : "cloud";
+        const canvas = obsidian
+          ? await obsidian.getPipelineCanvas(profileParam)
+          : null;
+        sendJson(res, 200, {
+          connected: Boolean(canvas),
+          profile: profileParam,
+          canvas,
+        });
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/api/pipeline/lessons") {
+        const body = await readJsonBody(req);
+        const lesson = String(body["lesson"] ?? "").trim();
+        if (!lesson) {
+          sendJson(res, 400, { error: "Lesson text is required" });
+          return;
+        }
+        const category = String(body["category"] ?? "rule").trim() || "rule";
+        const ticketId =
+          typeof body["ticketId"] === "string" && body["ticketId"].trim()
+            ? body["ticketId"].trim()
+            : undefined;
+        const runId =
+          typeof body["runId"] === "string" && body["runId"].trim()
+            ? body["runId"].trim()
+            : undefined;
+        const result = await orchestrator.recordCompoundLesson({
+          ticketId,
+          runId,
+          category,
+          lesson,
+        });
+        sendJson(res, 201, result);
+        return;
+      }
+
       if (req.method === "POST" && url.pathname === "/api/tickets") {
         const body = await readJsonBody(req);
         const title = String(body["title"] ?? "").trim();
@@ -291,6 +370,22 @@ export async function startOfficeHttpServer(args: {
         const authorRole = (body["authorRole"] as "fe" | "be" | undefined) ?? "fe";
         const mode = (body["mode"] as "scripted" | "live" | undefined) ?? "scripted";
         const autoApproveMerge = Boolean(body["autoApproveMerge"] ?? false);
+        const parsedProfile =
+          body["pipelineProfile"] !== undefined
+            ? PipelineProfileSchema.safeParse(body["pipelineProfile"])
+            : null;
+        const parsedRisk =
+          body["riskTier"] !== undefined
+            ? RiskTierSchema.safeParse(body["riskTier"])
+            : null;
+        const parsedAutonomy =
+          body["autonomyLevel"] !== undefined
+            ? AutonomyLevelSchema.safeParse(body["autonomyLevel"])
+            : null;
+        const syncObsidian =
+          typeof body["syncObsidian"] === "boolean"
+            ? body["syncObsidian"]
+            : undefined;
 
         const { ticket } = await orchestrator.submitTicket({
           title,
@@ -299,6 +394,14 @@ export async function startOfficeHttpServer(args: {
           authorRole,
           mode,
           autoApproveMerge,
+          pipelineProfile: parsedProfile?.success
+            ? (parsedProfile.data as PipelineProfile)
+            : undefined,
+          riskTier: parsedRisk?.success ? (parsedRisk.data as RiskTier) : undefined,
+          autonomyLevel: parsedAutonomy?.success
+            ? (parsedAutonomy.data as AutonomyLevel)
+            : undefined,
+          syncObsidian,
         });
         sendJson(res, 201, { ticket });
         return;

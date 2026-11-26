@@ -1,7 +1,11 @@
 import type {
   AgentEvent,
   AgentRoleId,
+  AutonomyLevel,
+  PipelineProfile,
   ProviderId,
+  QaVerdict,
+  RiskTier,
   RoleConfig,
   RuntimeKind,
   Ticket,
@@ -95,4 +99,119 @@ export interface ModelDiscoveryPort {
     options?: { forceRefresh?: boolean }
   ): Promise<ModelDiscoveryResult>;
   clearCache(provider?: ProviderId): void;
+}
+
+export interface ObsidianRunSummary {
+  runId: string;
+  title: string;
+  file: string;
+  profile: PipelineProfile;
+  status: string;
+  riskTier: string;
+  autonomyLevel: string;
+  modelPrimary: string;
+  tokensTotal: number;
+  cacheHitPct: number;
+  smartZoneOk: boolean;
+  costUsd: number;
+  qaVerdict: string;
+  updated: string;
+}
+
+export interface ObsidianVaultKpis {
+  totalRuns: number;
+  cloudRuns: number;
+  localRuns: number;
+  firstPassQaRatePct: number;
+  cloudAvgCacheHitPct: number;
+  localOffloadRatioPct: number;
+  smartZoneCompliancePct: number;
+  totalCostUsd: number;
+}
+
+export interface ObsidianCompoundLesson {
+  date: string;
+  category: string;
+  runId?: string;
+  lesson: string;
+}
+
+export interface ObsidianCanvasNode {
+  id: string;
+  type: string;
+  summary: string;
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color?: string;
+}
+
+export interface ObsidianCanvasEdge {
+  id: string;
+  fromNode: string;
+  toNode: string;
+  label?: string;
+}
+
+export interface ObsidianCanvasGraph {
+  name: string;
+  path: string;
+  nodes: ObsidianCanvasNode[];
+  edges: ObsidianCanvasEdge[];
+}
+
+export interface ObsidianVaultStatus {
+  connected: boolean;
+  workflowDir: string;
+  workflowVersion: string;
+  canvasCount: number;
+  moduleCount: number;
+  kpis: ObsidianVaultKpis;
+  recentRuns: ObsidianRunSummary[];
+  recentLessons: ObsidianCompoundLesson[];
+}
+
+export interface CreateObsidianRunInput {
+  title: string;
+  ticketId: string;
+  profile: PipelineProfile;
+  goal: string;
+  riskTier: RiskTier;
+  autonomyLevel: AutonomyLevel;
+  modelPrimary: string;
+  budgetCapUsd: number;
+  gitCheckpoint?: string;
+}
+
+export interface UpdateObsidianRunInput {
+  status?: string;
+  tokensInput?: number;
+  tokensCached?: number;
+  tokensOutput?: number;
+  cacheHitPct?: number;
+  costUsd?: number;
+  durationMin?: number;
+  retries?: number;
+  qaVerdict?: QaVerdict;
+  smartZoneOk?: boolean;
+}
+
+export interface ObsidianPipelinePort {
+  getVaultStatus(): Promise<ObsidianVaultStatus>;
+  getPipelineCanvas(profile?: "cloud" | "local"): Promise<ObsidianCanvasGraph | null>;
+  createRunNote(
+    input: CreateObsidianRunInput
+  ): Promise<{ runId: string; filePath: string } | null>;
+  updateRunNote(
+    runId: string,
+    updates: UpdateObsidianRunInput,
+    appendMarkdown?: string
+  ): Promise<boolean>;
+  appendCompoundLesson(input: {
+    lesson: string;
+    category: string;
+    runId?: string;
+  }): Promise<boolean>;
 }

@@ -1,6 +1,9 @@
 import type {
   AgentRoleId,
   AgentStatus,
+  CompoundLessonEntry,
+  PipelineStageId,
+  PipelineRunState,
   ProviderId,
   RuntimeKind,
   TaskTableRow,
@@ -42,11 +45,27 @@ export interface OfficeStateSnapshot {
   agents: Record<AgentRoleId, AgentLiveState>;
   tickets: Record<string, Ticket>;
   taskTable: Record<string, TaskTableRow>;
+  pipelines: Record<string, PipelineRunState>;
+  compoundLessons: CompoundLessonEntry[];
   approvals: Record<string, PendingApproval>;
   lastStandup: { summary: string; ts: number; activeTickets: number } | null;
   totalCostUsd: number;
   eventCount: number;
 }
+
+export const ALL_PIPELINE_STAGE_IDS: readonly PipelineStageId[] = [
+  "S0",
+  "S1",
+  "S2",
+  "S3",
+  "S4",
+  "S5",
+  "S6",
+  "S7",
+  "S8A",
+  "S8B",
+  "S9",
+];
 
 export const ALL_ROLE_IDS: readonly AgentRoleId[] = [
   "em",
@@ -135,6 +154,8 @@ export function createInitialOfficeState(): OfficeStateSnapshot {
     agents,
     tickets: {},
     taskTable: {},
+    pipelines: {},
+    compoundLessons: [],
     approvals: {},
     lastStandup: null,
     totalCostUsd: 0,

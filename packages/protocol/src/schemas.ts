@@ -62,6 +62,113 @@ export const RuntimeKindSchema = z.enum([
 ]);
 export type RuntimeKind = z.infer<typeof RuntimeKindSchema>;
 
+export const RiskTierSchema = z.enum(["L0", "L1", "L2", "L3"]);
+export type RiskTier = z.infer<typeof RiskTierSchema>;
+
+export const AutonomyLevelSchema = z.enum(["A1", "A2", "A3", "A4"]);
+export type AutonomyLevel = z.infer<typeof AutonomyLevelSchema>;
+
+export const PipelineProfileSchema = z.enum([
+  "full-cloud-agent",
+  "local-model-lean",
+]);
+export type PipelineProfile = z.infer<typeof PipelineProfileSchema>;
+
+export const QaVerdictSchema = z.enum([
+  "PENDING",
+  "PASS",
+  "MINOR_FAIL",
+  "CRITICAL_FAIL",
+]);
+export type QaVerdict = z.infer<typeof QaVerdictSchema>;
+
+export const PipelineZoneSchema = z.enum([
+  "intake",
+  "finops",
+  "execution",
+  "verification",
+  "safety",
+]);
+export type PipelineZone = z.infer<typeof PipelineZoneSchema>;
+
+export const PipelineStageIdSchema = z.enum([
+  "S0",
+  "S1",
+  "S2",
+  "S3",
+  "S4",
+  "S5",
+  "S6",
+  "S7",
+  "S8A",
+  "S8B",
+  "S9",
+]);
+export type PipelineStageId = z.infer<typeof PipelineStageIdSchema>;
+
+export const PipelineStageStatusSchema = z.enum([
+  "pending",
+  "active",
+  "passed",
+  "warn",
+  "failed",
+  "skipped",
+]);
+export type PipelineStageStatus = z.infer<typeof PipelineStageStatusSchema>;
+
+export const PipelineStageSnapshotSchema = z.object({
+  id: PipelineStageIdSchema,
+  zone: PipelineZoneSchema,
+  label: z.string().min(1),
+  shortLabel: z.string().min(1),
+  role: AgentRoleIdSchema,
+  status: PipelineStageStatusSchema,
+  summary: z.string().optional(),
+  artifact: z.string().optional(),
+  ficBoundary: z.boolean().optional(),
+  startedAt: z.number().optional(),
+  endedAt: z.number().optional(),
+});
+export type PipelineStageSnapshot = z.infer<typeof PipelineStageSnapshotSchema>;
+
+export const PipelineRunStateSchema = z.object({
+  ticketId: z.string().min(1),
+  profile: PipelineProfileSchema.default("full-cloud-agent"),
+  riskTier: RiskTierSchema.default("L2"),
+  autonomyLevel: AutonomyLevelSchema.default("A3"),
+  obsidianRunId: z.string().optional(),
+  obsidianRunPath: z.string().optional(),
+  gitCheckpoint: z.string().optional(),
+  lethalTrifectaClear: z.boolean().default(true),
+  lethalTrifectaNotes: z.string().optional(),
+  currentStage: PipelineStageIdSchema.default("S0"),
+  contextUsagePct: z.number().min(0).max(100).default(12),
+  smartZoneOk: z.boolean().default(true),
+  cacheHitPct: z.number().min(0).max(100).default(0),
+  tokensInput: z.number().int().nonnegative().default(0),
+  tokensCached: z.number().int().nonnegative().default(0),
+  tokensOutput: z.number().int().nonnegative().default(0),
+  budgetBurnPct: z.number().min(0).max(100).default(0),
+  circuitBreakerTripped: z.boolean().default(false),
+  retries: z.number().int().nonnegative().default(0),
+  qaVerdict: QaVerdictSchema.default("PENDING"),
+  routedSkills: z.array(z.string()).default([]),
+  stages: z.record(PipelineStageIdSchema, PipelineStageSnapshotSchema),
+  compoundLesson: z.string().optional(),
+  updatedAt: z.number(),
+});
+export type PipelineRunState = z.infer<typeof PipelineRunStateSchema>;
+
+export const CompoundLessonEntrySchema = z.object({
+  id: z.string().min(1),
+  ticketId: z.string().optional(),
+  runId: z.string().optional(),
+  category: z.string().min(1),
+  lesson: z.string().min(1),
+  ts: z.number(),
+});
+export type CompoundLessonEntry = z.infer<typeof CompoundLessonEntrySchema>;
+
 export const TicketCommentSchema = z.object({
   id: z.string(),
   author: z.union([AgentRoleIdSchema, z.literal("director")]),
@@ -88,6 +195,10 @@ export const TicketSchema = z.object({
   qaBounces: z.number().int().nonnegative().default(0),
   spentUsd: z.number().nonnegative().default(0),
   escalationReason: z.string().optional(),
+  pipelineProfile: PipelineProfileSchema.optional(),
+  riskTier: RiskTierSchema.optional(),
+  autonomyLevel: AutonomyLevelSchema.optional(),
+  obsidianRunId: z.string().optional(),
   comments: z.array(TicketCommentSchema).default([]),
   createdAt: z.number(),
   updatedAt: z.number(),
@@ -241,6 +352,12 @@ export const OfficeConfigSchema = z.object({
     targetRepo: z.string().min(1),
     worktreesDir: z.string().min(1),
   }),
+  obsidian: z
+    .object({
+      workflowDir: z.string().optional(),
+      autoSync: z.boolean().default(true),
+    })
+    .optional(),
   providers: z.record(ProviderIdSchema, ProviderConfigSchema).default({}),
   limits: z.object({
     reviewRounds: z.number().int().positive().default(3),
@@ -370,6 +487,36 @@ export const AgentEventSchema = z.discriminatedUnion("t", [
     ...BaseEventFields,
     t: z.literal("task.row.updated"),
     row: TaskTableRowSchema,
+  }),
+  z.object({
+    ...BaseEventFields,
+    t: z.literal("pipeline.upsert"),
+    pipeline: PipelineRunStateSchema,
+  }),
+  z.object({
+    ...BaseEventFields,
+    t: z.literal("pipeline.stage"),
+    ticketId: z.string().min(1),
+    stageId: PipelineStageIdSchema,
+    status: PipelineStageStatusSchema,
+    summary: z.string().optional(),
+    artifact: z.string().optional(),
+    contextUsagePct: z.number().min(0).max(100).optional(),
+    smartZoneOk: z.boolean().optional(),
+    cacheHitPct: z.number().min(0).max(100).optional(),
+    budgetBurnPct: z.number().min(0).max(100).optional(),
+    circuitBreakerTripped: z.boolean().optional(),
+    qaVerdict: QaVerdictSchema.optional(),
+    lethalTrifectaClear: z.boolean().optional(),
+    lethalTrifectaNotes: z.string().optional(),
+  }),
+  z.object({
+    ...BaseEventFields,
+    t: z.literal("pipeline.lesson"),
+    ticketId: z.string().optional(),
+    runId: z.string().optional(),
+    category: z.string().min(1),
+    lesson: z.string().min(1),
   }),
 ]);
 export type AgentEvent = z.infer<typeof AgentEventSchema>;

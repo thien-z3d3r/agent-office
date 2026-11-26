@@ -41,5 +41,11 @@ export function formatEventLine(ev: AgentEvent): string {
       return `[TASK TABLE] Generated ${ev.rows.length} role sub-agent tasks for ${ev.ticketId}`;
     case "task.row.updated":
       return `[SUB-AGENT ${ev.row.subAgentId}] #${ev.row.order} (${ev.row.role.toUpperCase()}) -> ${ev.row.status.toUpperCase()}`;
+    case "pipeline.upsert":
+      return `[PIPELINE] ${ev.pipeline.ticketId} initialized (${ev.pipeline.riskTier}/${ev.pipeline.autonomyLevel} · ${ev.pipeline.profile})`;
+    case "pipeline.stage":
+      return `[STAGE ${ev.stageId}] ${ev.ticketId} -> ${ev.status.toUpperCase()}${ev.summary ? `: ${ev.summary}` : ""}`;
+    case "pipeline.lesson":
+      return `[COMPOUND] (${ev.category}) ${ev.lesson.slice(0, 96)}`;
   }
 }
