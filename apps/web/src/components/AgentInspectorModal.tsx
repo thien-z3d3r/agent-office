@@ -7,8 +7,10 @@ import { Code } from "@astryxdesign/core/Code";
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Icon } from "@astryxdesign/core/Icon";
+import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList";
 import { TabList, Tab } from "@astryxdesign/core/TabList";
 import { Text } from "@astryxdesign/core/Text";
+import { Token } from "@astryxdesign/core/Token";
 import { VStack } from "@astryxdesign/core/VStack";
 import { ChevronLeft, ChevronRight, Cpu, ShieldAlert } from "lucide-react";
 import { useOfficeStore } from "../store/office-store.ts";
@@ -209,48 +211,40 @@ const AgentInspectorModalContent: React.FC<{ onClose: () => void }> = ({
       <div id="inspector-role-panel" role="tabpanel">
         <VStack gap={4}>
           {roleApprovals.map((req) => (
-            <div
+            <Banner
               key={req.reqId}
-              className="inspector-approval-card"
-              role="region"
-              aria-label="Director approval request"
-            >
-              <VStack gap={2}>
-                <HStack gap={2} vAlign="center" hAlign="between" wrap="wrap">
-                  <HStack gap={1.5} vAlign="center" wrap="wrap">
-                    <Icon icon={ShieldAlert} size="sm" color="error" />
-                    <Text type="label" weight="semibold">
-                      Director Approval Required
-                    </Text>
-                    <Text type="supporting">
-                      {req.ticketId} · {req.kind}
-                    </Text>
-                    <Badge
-                      variant={req.risk === "high" ? "error" : "orange"}
-                      label={`${req.risk.toUpperCase()} RISK`}
-                    />
-                  </HStack>
-                  <HStack gap={1.5} vAlign="center">
-                    <Button
-                      size="sm"
-                      variant="destructive"
-                      label="Deny"
-                      onClick={() => void resolveApproval(req.reqId, false)}
-                    />
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      label="Approve"
-                      onClick={() => void resolveApproval(req.reqId, true)}
-                    />
-                  </HStack>
+              status={req.risk === "high" ? "error" : "warning"}
+              icon={<Icon icon={ShieldAlert} size="sm" />}
+              title={
+                <HStack gap={1.5} vAlign="center" wrap="wrap">
+                  <span>Director Approval Required</span>
+                  <Badge
+                    variant={req.risk === "high" ? "error" : "orange"}
+                    label={`${req.risk.toUpperCase()} RISK`}
+                  />
                 </HStack>
-                <div>
-                  <Code>{req.action}</Code>
-                </div>
-                <Text type="supporting">{req.reason}</Text>
-              </VStack>
-            </div>
+              }
+              description={`${req.ticketId} · ${req.kind} — ${req.reason}`}
+              collapsible={false}
+              endContent={
+                <HStack gap={1.5} vAlign="center">
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    label="Deny"
+                    onClick={() => void resolveApproval(req.reqId, false)}
+                  />
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    label="Approve"
+                    onClick={() => void resolveApproval(req.reqId, true)}
+                  />
+                </HStack>
+              }
+            >
+              <Code>{req.action}</Code>
+            </Banner>
           ))}
 
           {(isLongDetail || selectedAgentLive.status === "error") && (
@@ -265,58 +259,36 @@ const AgentInspectorModalContent: React.FC<{ onClose: () => void }> = ({
             />
           )}
 
-          <div className="inspector-meta-grid">
-            <div className="inspector-meta-cell">
-              <span className="inspector-meta-label">Provider</span>
-              <span className="inspector-meta-value">
-                {PROVIDER_META_BY_ID[activeProvider].shortLabel} ({activeRuntime})
-              </span>
-            </div>
-
-            <div className="inspector-meta-cell">
-              <span className="inspector-meta-label">
-                Model {roleModelOverride ? "(Override)" : "(Default)"}
-              </span>
-              <span
-                className="inspector-meta-value"
-                style={{ fontFamily: "var(--font-family-code)" }}
-                title={resolvedModel}
-              >
-                {resolvedModel}
-              </span>
-            </div>
-
-            <div className="inspector-meta-cell">
-              <span className="inspector-meta-label">Sub-Agent</span>
-              <span
-                className="inspector-meta-value"
-                style={{ fontFamily: "var(--font-family-code)" }}
-              >
+          <MetadataList columns={2}>
+            <MetadataListItem label="Provider">
+              {PROVIDER_META_BY_ID[activeProvider].shortLabel} ({activeRuntime})
+            </MetadataListItem>
+            <MetadataListItem
+              label={`Model ${roleModelOverride ? "(Override)" : "(Default)"}`}
+            >
+              <Code>{resolvedModel}</Code>
+            </MetadataListItem>
+            <MetadataListItem label="Sub-Agent">
+              <Code>
                 {selectedAgentLive.subAgentId ??
                   `sub-${activeProvider}-${selectedRole.id}`}
-              </span>
-            </div>
-
-            <div className="inspector-meta-cell">
-              <span className="inspector-meta-label">Tokens &amp; Cost</span>
-              <span className="inspector-meta-value">
-                {selectedAgentLive.inTok} in / {selectedAgentLive.outTok} out · $
-                {selectedAgentLive.costUsd.toFixed(4)}
-              </span>
-            </div>
-          </div>
+              </Code>
+            </MetadataListItem>
+            <MetadataListItem label="Tokens & Cost">
+              {selectedAgentLive.inTok} in / {selectedAgentLive.outTok} out · $
+              {selectedAgentLive.costUsd.toFixed(4)}
+            </MetadataListItem>
+          </MetadataList>
 
           <VStack gap={1.5}>
             <Text type="label" weight="semibold">
               Curated Tools
             </Text>
-            <div className="tool-chip-list">
+            <HStack gap={1.5} wrap="wrap">
               {selectedRole.tools.map((tool) => (
-                <span key={tool} className="tool-chip">
-                  {tool}
-                </span>
+                <Token key={tool} size="sm" label={tool} />
               ))}
-            </div>
+            </HStack>
           </VStack>
 
           <CodeBlock

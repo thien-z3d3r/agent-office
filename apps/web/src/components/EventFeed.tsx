@@ -2,7 +2,12 @@ import React, { useCallback, useMemo, useState } from "react";
 import type { AgentEvent, AgentRoleId } from "@agent-office/protocol";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Icon } from "@astryxdesign/core/Icon";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@astryxdesign/core/SegmentedControl";
 import { Text } from "@astryxdesign/core/Text";
+import { Timestamp } from "@astryxdesign/core/Timestamp";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Activity, ChevronDown, ChevronUp } from "lucide-react";
 import { useOfficeStore } from "../store/office-store.ts";
@@ -14,14 +19,6 @@ export interface EventFeedProps {
 
 type EventFilter = "all" | "pipeline" | "alerts";
 type EventSeverity = "error" | "warning" | "success" | "info";
-
-function formatEventTime(ts: number): string {
-  const d = new Date(ts);
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  const ss = String(d.getSeconds()).padStart(2, "0");
-  return `${hh}:${mm}:${ss}`;
-}
 
 function getEventSeverity(ev: AgentEvent): EventSeverity {
   switch (ev.t) {
@@ -110,7 +107,7 @@ export const EventFeed: React.FC<EventFeedProps> = React.memo(
     }, [recentEvents, expanded, filter]);
 
     const visibleEvents = useMemo(
-      () => filteredEvents.slice(0, expanded ? 20 : 2),
+      () => filteredEvents.slice(0, expanded ? 20 : 1),
       [filteredEvents, expanded]
     );
 
@@ -132,7 +129,10 @@ export const EventFeed: React.FC<EventFeedProps> = React.memo(
         className="hud-bottom"
         aria-label="Recent office events"
       >
-        <div className="hud-surface hud-activity">
+        <div
+          className="hud-surface hud-activity"
+          data-expanded={expanded ? "true" : "false"}
+        >
           <div className="hud-activity-header">
             <HStack gap={1.5} vAlign="center">
               <Icon icon={Activity} size="xsm" color="accent" />
@@ -150,27 +150,20 @@ export const EventFeed: React.FC<EventFeedProps> = React.memo(
 
             <HStack gap={1.5} vAlign="center">
               {expanded && (
-                <div
-                  role="group"
-                  aria-label="Filter activity events"
-                  className="studio-filter-row"
+                <SegmentedControl
+                  size="sm"
+                  label="Filter activity events"
+                  value={filter}
+                  onChange={(val) => setFilter(val as EventFilter)}
                 >
-                  {FILTER_OPTIONS.map((opt) => {
-                    const active = filter === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        className="studio-filter-chip"
-                        data-active={active ? "true" : undefined}
-                        aria-pressed={active}
-                        onClick={() => setFilter(opt.id)}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
+                  {FILTER_OPTIONS.map((opt) => (
+                    <SegmentedControlItem
+                      key={opt.id}
+                      value={opt.id}
+                      label={opt.label}
+                    />
+                  ))}
+                </SegmentedControl>
               )}
 
               <IconButton
@@ -188,59 +181,63 @@ export const EventFeed: React.FC<EventFeedProps> = React.memo(
             </HStack>
           </div>
 
-          <ul className="hud-activity-list">
-            {visibleEvents.length === 0 ? (
-              <li className="hud-activity-item">
-                <span className="hud-activity-bullet" aria-hidden="true" />
-                <span>
-                  {recentEvents.length === 0
-                    ? "Office ready. Click any 3D worker to inspect their laptop terminal, or pet Biscuit the office corgi."
-                    : `No ${filter} events yet.`}
-                </span>
-              </li>
-            ) : (
-              visibleEvents.map((ev) => {
-                const severity = getEventSeverity(ev);
-                const roleId = getEventRoleId(ev);
-                const line = formatEventLine(ev);
-                const bulletTone =
-                  severity === "info" && isPipelineEvent(ev)
-                    ? "pipeline"
-                    : severity === "info"
-                      ? undefined
-                      : severity;
+          {(expanded || visibleEvents.length > 0) && (
+            <ul className="hud-activity-list">
+              {visibleEvents.length === 0 ? (
+                <li className="hud-activity-item">
+                  <span className="hud-activity-bullet" aria-hidden="true" />
+                  <span className="hud-activity-line">
+                    {recentEvents.length === 0
+                      ? "No activity yet."
+                      : `No ${filter} events yet.`}
+                  </span>
+                </li>
+              ) : (
+                visibleEvents.map((ev) => {
+                  const severity = getEventSeverity(ev);
+                  const roleId = getEventRoleId(ev);
+                  const line = formatEventLine(ev);
+                  const bulletTone =
+                    severity === "info" && isPipelineEvent(ev)
+                      ? "pipeline"
+                      : severity === "info"
+                        ? undefined
+                        : severity;
 
-                return (
-                  <li
-                    key={ev.id}
-                    className="hud-activity-item"
-                    data-severity={severity}
-                  >
-                    <span
-                      className="hud-activity-bullet"
-                      data-tone={bulletTone}
-                      aria-hidden="true"
-                    />
-                    <span className="hud-activity-time">
-                      {formatEventTime(ev.ts)}
-                    </span>
-                    {roleId ? (
-                      <button
-                        type="button"
-                        className="hud-activity-item-btn"
-                        onClick={() => handleInspectRole(roleId)}
-                        title={`Inspect ${roleId.toUpperCase()}`}
-                      >
-                        {line}
-                      </button>
-                    ) : (
-                      <span className="hud-activity-line">{line}</span>
-                    )}
-                  </li>
-                );
-              })
-            )}
-          </ul>
+                  return (
+                    <li
+                      key={ev.id}
+                      className="hud-activity-item"
+                      data-severity={severity}
+                    >
+                      <span
+                        className="hud-activity-bullet"
+                        data-tone={bulletTone}
+                        aria-hidden="true"
+                      />
+                      <Timestamp
+                        value={Math.floor(ev.ts / 1000)}
+                        format="system_time"
+                        hasTooltip
+                      />
+                      {roleId ? (
+                        <button
+                          type="button"
+                          className="hud-activity-item-btn"
+                          onClick={() => handleInspectRole(roleId)}
+                          title={`Inspect ${roleId.toUpperCase()}`}
+                        >
+                          {line}
+                        </button>
+                      ) : (
+                        <span className="hud-activity-line">{line}</span>
+                      )}
+                    </li>
+                  );
+                })
+              )}
+            </ul>
+          )}
         </div>
       </footer>
     );

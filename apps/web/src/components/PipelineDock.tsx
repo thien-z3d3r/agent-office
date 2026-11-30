@@ -4,12 +4,11 @@ import {
   type AgentRoleId,
   type PipelineRunState,
 } from "@agent-office/protocol";
+import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { Icon } from "@astryxdesign/core/Icon";
-import { Kbd } from "@astryxdesign/core/Kbd";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import {
-  Command,
   Maximize2,
   Play,
   ShieldAlert,
@@ -17,7 +16,6 @@ import {
   Workflow,
 } from "lucide-react";
 import { useOfficeStore } from "../store/office-store.ts";
-import { RingGauge } from "./RingGauge.tsx";
 
 export interface PipelineDockProps {
   onOpenBoard: () => void;
@@ -43,7 +41,7 @@ function pickActivePipeline(
 }
 
 export const PipelineDock: React.FC<PipelineDockProps> = React.memo(
-  ({ onOpenBoard, onOpenCommandPalette, onInspectRole }) => {
+  ({ onOpenBoard, onInspectRole }) => {
     const pipelines = useOfficeStore((s) => s.snapshot.pipelines);
     const selectedTicketId = useOfficeStore((s) => s.selectedTicketId);
     const vaultConnected = useOfficeStore((s) =>
@@ -66,19 +64,6 @@ export const PipelineDock: React.FC<PipelineDockProps> = React.memo(
       );
     }, [activePipeline]);
 
-    const completedCount = useMemo(
-      () =>
-        stagePills.filter(
-          (s) => s.status === "passed" || s.status === "skipped"
-        ).length,
-      [stagePills]
-    );
-
-    const progressPct =
-      stagePills.length > 0
-        ? Math.round((completedCount / stagePills.length) * 100)
-        : 0;
-
     return (
       <section
         className="hud-dock-wrap hud-enter"
@@ -92,17 +77,15 @@ export const PipelineDock: React.FC<PipelineDockProps> = React.memo(
                   <Workflow size={14} strokeWidth={2.2} />
                 </span>
                 <div className="studio-dock-meta">
-                  <span className="studio-dock-title">
-                    Full AI Agent Pipeline
-                  </span>
+                  <span className="studio-dock-title">Pipeline</span>
                   <span className="studio-dock-sub">
                     <StatusDot
                       variant={vaultConnected ? "success" : "neutral"}
                       label={vaultConnected ? "Vault synced" : "Local mode"}
                     />
                     {vaultConnected
-                      ? `Obsidian v${vaultVersion} · S0-S9 Ready`
-                      : "v2.0 Pro · S0-S9 Ready"}
+                      ? `Obsidian v${vaultVersion} · S0-S9`
+                      : "S0-S9 Ready"}
                   </span>
                 </div>
               </div>
@@ -124,62 +107,42 @@ export const PipelineDock: React.FC<PipelineDockProps> = React.memo(
                   label="Studio"
                   onClick={onOpenBoard}
                 />
-                <button
-                  type="button"
-                  className="studio-kbd-trigger"
-                  onClick={onOpenCommandPalette}
-                  title="Open Command Palette (Ctrl+K / Cmd+K)"
-                >
-                  <Command size={12} strokeWidth={2.2} aria-hidden="true" />
-                  <Kbd keys="⌘K" />
-                </button>
               </div>
             </>
           ) : (
             <>
-              <div className="studio-dock-gauge">
-                <RingGauge
-                  value={activePipeline.contextUsagePct}
-                  size={34}
-                  strokeWidth={3.5}
-                  tone={
-                    activePipeline.contextUsagePct > 65
-                      ? "error"
-                      : activePipeline.contextUsagePct > 40
-                        ? "warning"
-                        : "success"
-                  }
-                  centerLabel={`${activePipeline.contextUsagePct}%`}
-                  ariaLabel={`Smart Zone context ${activePipeline.contextUsagePct} percent`}
-                />
-                <div className="studio-dock-meta">
-                  <span className="studio-dock-title">
-                    {activePipeline.ticketId} ·{" "}
-                    {activePipeline.qaVerdict === "PASS"
-                      ? "QA PASS"
-                      : activePipeline.currentStage}
+              <div className="studio-dock-meta">
+                <span className="studio-dock-title">
+                  {activePipeline.ticketId} ·{" "}
+                  {activePipeline.qaVerdict === "PASS"
+                    ? "QA PASS"
+                    : activePipeline.currentStage}
+                </span>
+                <span className="studio-dock-sub">
+                  {activePipeline.lethalTrifectaClear ? (
+                    <ShieldCheck size={11} className="studio-ok-icon" />
+                  ) : (
+                    <ShieldAlert size={11} className="studio-err-icon" />
+                  )}
+                  <span>
+                    {activePipeline.riskTier}/{activePipeline.autonomyLevel} ·{" "}
+                    {activePipeline.cacheHitPct.toFixed(0)}% cache
                   </span>
-                  <span className="studio-dock-sub">
-                    {activePipeline.lethalTrifectaClear ? (
-                      <ShieldCheck size={11} className="studio-ok-icon" />
-                    ) : (
-                      <ShieldAlert size={11} className="studio-err-icon" />
-                    )}
-                    <span>
-                      {activePipeline.riskTier}/{activePipeline.autonomyLevel} ·{" "}
-                      {activePipeline.cacheHitPct.toFixed(0)}% cache
-                    </span>
-                  </span>
-                </div>
+                </span>
               </div>
 
+              <Badge
+                variant={
+                  activePipeline.contextUsagePct > 65
+                    ? "error"
+                    : activePipeline.contextUsagePct > 40
+                      ? "warning"
+                      : "success"
+                }
+                label={`${activePipeline.contextUsagePct}% ctx`}
+              />
+
               <div className="studio-dock-minimap" aria-label="Pipeline stages">
-                <div className="studio-minimap-track" aria-hidden="true">
-                  <div
-                    className="studio-minimap-fill"
-                    style={{ width: `${progressPct}%` }}
-                  />
-                </div>
                 <div className="studio-minimap-nodes">
                   {stagePills.map((st) => (
                     <button
@@ -189,7 +152,7 @@ export const PipelineDock: React.FC<PipelineDockProps> = React.memo(
                       data-status={st.status}
                       data-fic={st.ficBoundary ? "true" : undefined}
                       title={`${st.label} (${st.role.toUpperCase()}) · ${st.status.toUpperCase()}${
-                        st.summary ? ` — ${st.summary}` : ""
+                        st.summary ? ` - ${st.summary}` : ""
                       }`}
                       onClick={() => onInspectRole(st.role)}
                     >
@@ -207,14 +170,6 @@ export const PipelineDock: React.FC<PipelineDockProps> = React.memo(
                   label="Studio"
                   onClick={onOpenBoard}
                 />
-                <button
-                  type="button"
-                  className="studio-kbd-trigger"
-                  onClick={onOpenCommandPalette}
-                  title="Open Command Palette (Ctrl+K / Cmd+K)"
-                >
-                  <Kbd keys="⌘K" />
-                </button>
               </div>
             </>
           )}

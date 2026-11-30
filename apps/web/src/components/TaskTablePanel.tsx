@@ -3,8 +3,18 @@ import type { AgentRoleId } from "@agent-office/protocol";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
+import { HStack } from "@astryxdesign/core/HStack";
 import { Icon } from "@astryxdesign/core/Icon";
-import { ListChecks, Plus, Search, X } from "lucide-react";
+import { List, ListItem } from "@astryxdesign/core/List";
+import { ProgressBar } from "@astryxdesign/core/ProgressBar";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@astryxdesign/core/SegmentedControl";
+import { Text } from "@astryxdesign/core/Text";
+import { TextInput } from "@astryxdesign/core/TextInput";
+import { VStack } from "@astryxdesign/core/VStack";
+import { ListChecks, Plus, Search } from "lucide-react";
 import { useOfficeStore } from "../store/office-store.ts";
 import {
   PROVIDER_META_BY_ID,
@@ -89,109 +99,75 @@ export const TaskTablePanel: React.FC<TaskTablePanelProps> = React.memo(
         className="hud-drawer-body"
         aria-label="Task table and sub-agent spawner"
       >
-        <div className="hud-task-context">
-          <span>
+        <HStack gap={2} vAlign="center" hAlign="between" className="hud-task-context">
+          <Text type="supporting">
             {PROVIDER_META_BY_ID[activeProvider].shortLabel} ({activeRuntime})
-          </span>
-          <span className="hud-mono-tag">{effectiveDefaultModel}</span>
-        </div>
+          </Text>
+          <Text type="supporting" hasTabularNumbers>
+            {effectiveDefaultModel}
+          </Text>
+        </HStack>
 
         {taskStats.total > 0 && (
-          <div className="studio-task-controls">
-            <div className="studio-task-progress-row">
-              <span className="studio-squad-count">
+          <VStack gap={2} className="studio-task-controls">
+            <HStack gap={2} vAlign="center" hAlign="between">
+              <Text type="supporting" weight="semibold" hasTabularNumbers>
                 {taskStats.done}/{taskStats.total} done ({taskStats.pct}%)
-              </span>
-              <span>
+              </Text>
+              <Text type="supporting" hasTabularNumbers>
                 {taskStats.running > 0 ? `${taskStats.running} running` : ""}
                 {taskStats.running > 0 && taskStats.failed > 0 ? " · " : ""}
                 {taskStats.failed > 0 ? `${taskStats.failed} failed` : ""}
-              </span>
-            </div>
-            <div
-              role="progressbar"
-              aria-label="Task completion progress"
-              aria-valuenow={taskStats.pct}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              className="studio-task-progress-track"
-            >
-              {taskStats.done > 0 && (
-                <div
-                  className="studio-task-progress-fill"
-                  data-tone="success"
-                  style={{ width: `${(taskStats.done / taskStats.total) * 100}%` }}
-                />
-              )}
-              {taskStats.running > 0 && (
-                <div
-                  className="studio-task-progress-fill"
-                  data-tone="warning"
-                  style={{ width: `${(taskStats.running / taskStats.total) * 100}%` }}
-                />
-              )}
-              {taskStats.failed > 0 && (
-                <div
-                  className="studio-task-progress-fill"
-                  data-tone="error"
-                  style={{ width: `${(taskStats.failed / taskStats.total) * 100}%` }}
-                />
-              )}
-            </div>
+              </Text>
+            </HStack>
 
-            <div
-              role="group"
-              aria-label="Filter tasks by status"
-              className="studio-filter-row"
-            >
-              {(
-                [
-                  { id: "all", label: `All (${taskStats.total})` },
-                  { id: "running", label: `Running (${taskStats.running})` },
-                  { id: "done", label: `Done (${taskStats.done})` },
-                  { id: "failed", label: `Failed (${taskStats.failed})` },
-                ] as const
-              ).map((chip) => {
-                const isActive = statusFilter === chip.id;
-                return (
-                  <button
-                    key={chip.id}
-                    type="button"
-                    className="studio-filter-chip"
-                    data-active={isActive ? "true" : undefined}
-                    aria-pressed={isActive}
-                    onClick={() => setStatusFilter(chip.id)}
-                  >
-                    {chip.label}
-                  </button>
-                );
-              })}
-            </div>
+            <ProgressBar
+              label="Task completion progress"
+              isLabelHidden
+              value={taskStats.pct}
+              max={100}
+              variant={
+                taskStats.failed > 0
+                  ? "error"
+                  : taskStats.done === taskStats.total
+                    ? "success"
+                    : "accent"
+              }
+            />
 
-            <div className="studio-search-wrap">
-              <span aria-hidden="true" className="studio-search-icon">
-                <Search size={12} />
-              </span>
-              <input
-                type="search"
-                className="studio-search-input"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search tasks, role, or command..."
-                aria-label="Search tasks"
+            <SegmentedControl
+              size="sm"
+              layout="fill"
+              label="Filter tasks by status"
+              value={statusFilter}
+              onChange={(value) =>
+                setStatusFilter(value as "all" | "running" | "done" | "failed")
+              }
+            >
+              <SegmentedControlItem value="all" label={`All (${taskStats.total})`} />
+              <SegmentedControlItem
+                value="running"
+                label={`Run (${taskStats.running})`}
               />
-              {searchQuery && (
-                <button
-                  type="button"
-                  className="studio-search-clear"
-                  aria-label="Clear search"
-                  onClick={() => setSearchQuery("")}
-                >
-                  <X size={12} />
-                </button>
-              )}
-            </div>
-          </div>
+              <SegmentedControlItem value="done" label={`Done (${taskStats.done})`} />
+              <SegmentedControlItem
+                value="failed"
+                label={`Fail (${taskStats.failed})`}
+              />
+            </SegmentedControl>
+
+            <TextInput
+              type="search"
+              size="sm"
+              label="Search tasks"
+              isLabelHidden
+              startIcon={<Icon icon={Search} size="sm" />}
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="Search tasks, role, or command..."
+              hasClear
+            />
+          </VStack>
         )}
 
         <div className="hud-drawer-scroll">
@@ -212,22 +188,25 @@ export const TaskTablePanel: React.FC<TaskTablePanelProps> = React.memo(
               }
             />
           ) : filteredRows.length === 0 ? (
-            <div className="studio-empty-filter">
-              <span>No tasks match the current filter.</span>
-              {hasActiveFilters && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  label="Clear filters"
-                  onClick={() => {
-                    setStatusFilter("all");
-                    setSearchQuery("");
-                  }}
-                />
-              )}
-            </div>
+            <EmptyState
+              isCompact
+              title="No tasks match the current filter."
+              actions={
+                hasActiveFilters ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    label="Clear filters"
+                    onClick={() => {
+                      setStatusFilter("all");
+                      setSearchQuery("");
+                    }}
+                  />
+                ) : undefined
+              }
+            />
           ) : (
-            <ul className="hud-list">
+            <List density="compact" hasDividers>
               {filteredRows.map((row) => {
                 const isSelected = selectedRoleId === row.role;
                 const rowModel =
@@ -241,52 +220,35 @@ export const TaskTablePanel: React.FC<TaskTablePanelProps> = React.memo(
                   });
 
                 return (
-                  <li key={row.id}>
-                    <button
-                      type="button"
-                      className="hud-list-row"
-                      data-selected={isSelected ? "true" : undefined}
-                      aria-current={isSelected ? "true" : undefined}
-                      onClick={() => {
-                        setSelectedTicket(row.ticketId);
-                        onInspectRole(row.role);
-                      }}
-                    >
-                      <span className="hud-row-main">
-                        <span className="hud-row-head">
-                          <span className="hud-row-title" title={row.title}>
-                            #{row.order} [{row.role.toUpperCase()}] {row.title}
-                          </span>
-                          <span className="hud-row-status">
-                            {row.status === "failed" ? (
-                              <Badge variant="error" label="Failed" />
-                            ) : row.status === "running" ? (
-                              <Badge variant="orange" label="Running" />
-                            ) : (
-                              <span
-                                className="hud-status-quiet"
-                                data-state={
-                                  row.status === "done" ? "done" : undefined
-                                }
-                              >
-                                {row.status}
-                              </span>
-                            )}
-                          </span>
-                        </span>
-
-                        <span className="hud-row-meta">
-                          <span className="hud-mono-tag">{rowModel}</span>
-                          <span className="hud-row-sub">
-                            {row.artifactOrCmd}
-                          </span>
-                        </span>
-                      </span>
-                    </button>
-                  </li>
+                  <ListItem
+                    key={row.id}
+                    itemKey={row.id}
+                    align="first-line"
+                    isSelected={isSelected}
+                    onClick={() => {
+                      setSelectedTicket(row.ticketId);
+                      onInspectRole(row.role);
+                    }}
+                    label={`#${row.order} [${row.role.toUpperCase()}] ${row.title}`}
+                    description={
+                      <VStack gap={0}>
+                        <Text type="supporting" hasTabularNumbers>
+                          {rowModel}
+                        </Text>
+                        <Text type="supporting">{row.artifactOrCmd}</Text>
+                      </VStack>
+                    }
+                    endContent={
+                      row.status === "failed" ? (
+                        <Badge variant="error" label="Failed" />
+                      ) : (
+                        <Text type="supporting">{row.status}</Text>
+                      )
+                    }
+                  />
                 );
               })}
-            </ul>
+            </List>
           )}
         </div>
       </section>

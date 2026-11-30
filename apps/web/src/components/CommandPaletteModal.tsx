@@ -1,14 +1,23 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo } from "react";
 import type { AgentRoleId } from "@agent-office/protocol";
-import { Dialog } from "@astryxdesign/core/Dialog";
+import {
+  CommandPalette,
+  CommandPaletteInput,
+} from "@astryxdesign/core/CommandPalette";
+import { HStack } from "@astryxdesign/core/HStack";
 import { Kbd } from "@astryxdesign/core/Kbd";
+import { Text } from "@astryxdesign/core/Text";
+import {
+  createStaticSource,
+  type SearchableItem,
+} from "@astryxdesign/core/Typeahead";
+import { VStack } from "@astryxdesign/core/VStack";
 import {
   Cpu,
   LayoutGrid,
   Moon,
   Play,
   Plus,
-  Search,
   Settings,
   Sun,
   Telescope,
@@ -31,17 +40,17 @@ export interface CommandPaletteModalProps {
   onToggleDrawer: () => void;
 }
 
-interface PaletteAction {
-  id: string;
+interface PaletteAuxData {
   group: "Workflows" | "Workspace" | "Inspect Agent";
-  label: string;
   hint: string;
-  keywords: string;
+  keywords: string[];
   icon: React.ComponentType<{ size?: number; strokeWidth?: number }>;
   tint?: string;
   shortcut?: string;
   run: () => void;
 }
+
+type PaletteItem = SearchableItem<PaletteAuxData>;
 
 const CommandPaletteContent: React.FC<Omit<CommandPaletteModalProps, "open">> = ({
   nightMode,
@@ -57,153 +66,167 @@ const CommandPaletteContent: React.FC<Omit<CommandPaletteModalProps, "open">> = 
   const replayFixture = useOfficeStore((s) => s.replayFixture);
   const openSettingsModal = useOfficeStore((s) => s.openSettingsModal);
 
-  const [query, setQuery] = useState("");
-  const [selectedIndex, setSelectedIndex] = useState(0);
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
-
-  const actions = useMemo<PaletteAction[]>(() => {
-    const base: PaletteAction[] = [
+  const items = useMemo<PaletteItem[]>(() => {
+    const base: PaletteItem[] = [
       {
         id: "dispatch",
-        group: "Workflows",
         label: "Dispatch New Task",
-        hint: "Assign ticket with Full AI Pipeline governance",
-        keywords: "ticket create new task dispatch submit",
-        icon: Plus,
-        shortcut: "D",
-        run: () => {
-          onClose();
-          onOpenDispatch();
+        auxiliaryData: {
+          group: "Workflows",
+          hint: "Assign ticket with Full AI Pipeline governance",
+          keywords: ["ticket", "create", "new", "task", "dispatch", "submit"],
+          icon: Plus,
+          shortcut: "D",
+          run: () => {
+            onClose();
+            onOpenDispatch();
+          },
         },
       },
       {
         id: "pipeline-studio",
-        group: "Workflows",
         label: "Open Full AI Pipeline Studio",
-        hint: "Inspect S0-S9 node canvas, Obsidian KPIs & Compound Lessons",
-        keywords: "pipeline studio board obsidian vault kpi compound",
-        icon: Workflow,
-        shortcut: "P",
-        run: () => {
-          onClose();
-          onOpenPipeline();
+        auxiliaryData: {
+          group: "Workflows",
+          hint: "Inspect S0-S9 node canvas, Obsidian KPIs & Compound Lessons",
+          keywords: ["pipeline", "studio", "board", "obsidian", "vault", "kpi", "compound"],
+          icon: Workflow,
+          shortcut: "P",
+          run: () => {
+            onClose();
+            onOpenPipeline();
+          },
         },
       },
       {
         id: "demo-full",
-        group: "Workflows",
         label: "Replay Full AI Pipeline (S0-S9)",
-        hint: "Run complete v2.0 Pro RPI + FIC + Dual QA/QC showcase",
-        keywords: "demo replay full ai pipeline s0 s9 fixture",
-        icon: Play,
-        run: () => {
-          onClose();
-          void replayFixture("full-ai-pipeline");
+        auxiliaryData: {
+          group: "Workflows",
+          hint: "Run complete v2.0 Pro RPI + FIC + Dual QA/QC showcase",
+          keywords: ["demo", "replay", "full", "ai", "pipeline", "s0", "s9", "fixture"],
+          icon: Play,
+          run: () => {
+            onClose();
+            void replayFixture("full-ai-pipeline");
+          },
         },
       },
       {
         id: "demo-s",
-        group: "Workflows",
         label: "Replay Fast S-Ticket",
-        hint: "Single-engineer fix, review & ship",
-        keywords: "demo fast s-ticket fixture",
-        icon: Zap,
-        run: () => {
-          onClose();
-          void replayFixture("s-ticket");
+        auxiliaryData: {
+          group: "Workflows",
+          hint: "Single-engineer fix, review & ship",
+          keywords: ["demo", "fast", "s-ticket", "fixture"],
+          icon: Zap,
+          run: () => {
+            onClose();
+            void replayFixture("s-ticket");
+          },
         },
       },
       {
         id: "cam-office",
-        group: "Workspace",
         label: "Camera: Office Overview",
-        hint: "Wide studio floor view across all 4 pods",
-        keywords: "camera office overview reset view",
-        icon: LayoutGrid,
-        shortcut: "1",
-        run: () => {
-          onClose();
-          onSelectCameraPreset("overview");
+        auxiliaryData: {
+          group: "Workspace",
+          hint: "Wide studio floor view across all 4 pods",
+          keywords: ["camera", "office", "overview", "reset", "view"],
+          icon: LayoutGrid,
+          shortcut: "1",
+          run: () => {
+            onClose();
+            onSelectCameraPreset("overview");
+          },
         },
       },
       {
         id: "cam-standup",
-        group: "Workspace",
         label: "Camera: Daily Standup",
-        hint: "Gather all 8 agents into the meeting room",
-        keywords: "camera standup meeting room sync",
-        icon: Users,
-        shortcut: "2",
-        run: () => {
-          onClose();
-          onSelectCameraPreset("meeting");
+        auxiliaryData: {
+          group: "Workspace",
+          hint: "Gather all 8 agents into the meeting room",
+          keywords: ["camera", "standup", "meeting", "room", "sync"],
+          icon: Users,
+          shortcut: "2",
+          run: () => {
+            onClose();
+            onSelectCameraPreset("meeting");
+          },
         },
       },
       {
         id: "cam-loft",
-        group: "Workspace",
         label: "Camera: Loft Telescope",
-        hint: "Elevated overlook above the studio",
-        keywords: "camera loft telescope overview",
-        icon: Telescope,
-        shortcut: "3",
-        run: () => {
-          onClose();
-          onSelectCameraPreset("telescope");
+        auxiliaryData: {
+          group: "Workspace",
+          hint: "Elevated overlook above the studio",
+          keywords: ["camera", "loft", "telescope", "overview"],
+          icon: Telescope,
+          shortcut: "3",
+          run: () => {
+            onClose();
+            onSelectCameraPreset("telescope");
+          },
         },
       },
       {
         id: "theme",
-        group: "Workspace",
         label: nightMode ? "Switch to Day Studio Theme" : "Switch to Night Studio Theme",
-        hint: "Toggle warm porcelain daylight and twilight obsidian modes",
-        keywords: "theme dark light day night mode",
-        icon: nightMode ? Sun : Moon,
-        shortcut: "N",
-        run: () => {
-          onClose();
-          onToggleNightMode();
+        auxiliaryData: {
+          group: "Workspace",
+          hint: "Toggle warm porcelain daylight and twilight obsidian modes",
+          keywords: ["theme", "dark", "light", "day", "night", "mode"],
+          icon: nightMode ? Sun : Moon,
+          shortcut: "N",
+          run: () => {
+            onClose();
+            onToggleNightMode();
+          },
         },
       },
       {
         id: "drawer",
-        group: "Workspace",
         label: "Toggle Workspace Inspector Drawer",
-        hint: "Show or hide Squad, Pipeline & Queue side panel",
-        keywords: "drawer sidebar panel toggle hide show",
-        icon: LayoutGrid,
-        shortcut: "B",
-        run: () => {
-          onClose();
-          onToggleDrawer();
+        auxiliaryData: {
+          group: "Workspace",
+          hint: "Show or hide Squad, Pipeline & Queue side panel",
+          keywords: ["drawer", "sidebar", "panel", "toggle", "hide", "show"],
+          icon: LayoutGrid,
+          shortcut: "B",
+          run: () => {
+            onClose();
+            onToggleDrawer();
+          },
         },
       },
       {
         id: "models",
-        group: "Workspace",
         label: "Open Model Catalog & Overrides",
-        hint: "Assign models per role across active provider",
-        keywords: "models catalog override gemini claude openai kimi",
-        icon: Cpu,
-        run: () => {
-          onClose();
-          openSettingsModal("models");
+        auxiliaryData: {
+          group: "Workspace",
+          hint: "Assign models per role across active provider",
+          keywords: ["models", "catalog", "override", "gemini", "claude", "openai", "kimi"],
+          icon: Cpu,
+          run: () => {
+            onClose();
+            openSettingsModal("models");
+          },
         },
       },
       {
         id: "providers",
-        group: "Workspace",
         label: "Open Providers & OAuth Settings",
-        hint: "Manage runtimes, jcode OAuth, and encrypted API keys",
-        keywords: "settings providers oauth keys credentials",
-        icon: Settings,
-        run: () => {
-          onClose();
-          openSettingsModal("credentials");
+        auxiliaryData: {
+          group: "Workspace",
+          hint: "Manage runtimes, jcode OAuth, and encrypted API keys",
+          keywords: ["settings", "providers", "oauth", "keys", "credentials"],
+          icon: Settings,
+          run: () => {
+            onClose();
+            openSettingsModal("credentials");
+          },
         },
       },
     ];
@@ -211,15 +234,17 @@ const CommandPaletteContent: React.FC<Omit<CommandPaletteModalProps, "open">> = 
     for (const role of roles) {
       base.push({
         id: `role-${role.id}`,
-        group: "Inspect Agent",
         label: `${role.id.toUpperCase()} · ${role.title}`,
-        hint: `Open laptop terminal stream & worktree diff`,
-        keywords: `${role.id} ${role.title} agent inspect terminal`,
-        icon: Users,
-        tint: role.tint,
-        run: () => {
-          onClose();
-          onInspectRole(role.id);
+        auxiliaryData: {
+          group: "Inspect Agent",
+          hint: "Open laptop terminal stream & worktree diff",
+          keywords: [role.id, role.title, "agent", "inspect", "terminal"],
+          icon: Users,
+          tint: role.tint,
+          run: () => {
+            onClose();
+            onInspectRole(role.id);
+          },
         },
       });
     }
@@ -239,131 +264,77 @@ const CommandPaletteContent: React.FC<Omit<CommandPaletteModalProps, "open">> = 
     roles,
   ]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return actions;
-    return actions.filter(
-      (a) =>
-        a.label.toLowerCase().includes(q) ||
-        a.hint.toLowerCase().includes(q) ||
-        a.keywords.toLowerCase().includes(q)
-    );
-  }, [actions, query]);
+  const itemsById = useMemo(
+    () => new Map(items.map((item) => [item.id, item])),
+    [items]
+  );
 
-  useEffect(() => {
-    setSelectedIndex(0);
-  }, [query]);
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      setSelectedIndex((i) =>
-        filtered.length > 0 ? (i + 1) % filtered.length : 0
-      );
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      setSelectedIndex((i) =>
-        filtered.length > 0 ? (i - 1 + filtered.length) % filtered.length : 0
-      );
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      filtered[selectedIndex]?.run();
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      onClose();
-    }
-  };
+  const searchSource = useMemo(
+    () =>
+      createStaticSource(items, {
+        keywords: (item) => [
+          ...(item.auxiliaryData?.keywords ?? []),
+          item.auxiliaryData?.hint ?? "",
+        ],
+      }),
+    [items]
+  );
 
   return (
-    <Dialog
+    <CommandPalette
       isOpen
       onOpenChange={(nextOpen) => {
         if (!nextOpen) onClose();
       }}
+      searchSource={searchSource}
+      label="Agent Office commands"
       width={560}
       maxHeight="72dvh"
-      padding={0}
-      purpose="info"
-    >
-      <div className="palette-shell" onKeyDown={handleKeyDown}>
-        <div className="palette-search-bar">
-          <Search size={16} className="palette-search-icon" aria-hidden="true" />
-          <input
-            ref={inputRef}
-            type="text"
-            className="palette-input"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Jump to pipeline, agent, camera, or action..."
-            aria-label="Search Agent Office commands"
-          />
-          <Kbd keys="Esc" />
-        </div>
+      emptySearchText="No matching studio commands."
+      onValueChange={(id) => {
+        itemsById.get(id)?.auxiliaryData?.run();
+      }}
+      input={
+        <CommandPaletteInput
+          placeholder="Jump to pipeline, agent, camera, or action..."
+          label="Search Agent Office commands"
+        />
+      }
+      renderItem={(item) => {
+        const aux = item.auxiliaryData;
+        if (!aux) return item.label;
+        const IconComp = aux.icon;
 
-        <div className="palette-results" role="listbox" aria-label="Commands">
-          {filtered.length === 0 ? (
-            <div className="palette-empty">
-              No matching studio commands for &ldquo;{query}&rdquo;.
-            </div>
-          ) : (
-            filtered.map((item, idx) => {
-              const IconComp = item.icon;
-              const prevGroup = idx > 0 ? filtered[idx - 1]?.group : null;
-              const showGroup = item.group !== prevGroup;
-              const isSelected = idx === selectedIndex;
-
-              return (
-                <React.Fragment key={item.id}>
-                  {showGroup && (
-                    <div className="palette-group-label">{item.group}</div>
-                  )}
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    className="palette-item"
-                    data-selected={isSelected ? "true" : undefined}
-                    onMouseEnter={() => setSelectedIndex(idx)}
-                    onClick={item.run}
-                  >
-                    <span
-                      className="palette-item-icon"
-                      style={
-                        item.tint
-                          ? {
-                              background: `${item.tint}22`,
-                              color: item.tint,
-                              borderColor: `${item.tint}44`,
-                            }
-                          : undefined
+        return (
+          <HStack gap={2} vAlign="center" hAlign="between" width="100%">
+            <HStack gap={2} vAlign="center" style={{ minWidth: 0, flex: 1 }}>
+              <span
+                className="palette-item-icon"
+                style={
+                  aux.tint
+                    ? {
+                        background: `${aux.tint}22`,
+                        color: aux.tint,
+                        borderColor: `${aux.tint}44`,
                       }
-                      aria-hidden="true"
-                    >
-                      <IconComp size={14} strokeWidth={2.2} />
-                    </span>
-                    <span className="palette-item-text">
-                      <span className="palette-item-label">{item.label}</span>
-                      <span className="palette-item-hint">{item.hint}</span>
-                    </span>
-                    {item.shortcut && <Kbd keys={item.shortcut} />}
-                  </button>
-                </React.Fragment>
-              );
-            })
-          )}
-        </div>
-
-        <footer className="palette-footer">
-          <span>
-            <Kbd keys="↑" /> <Kbd keys="↓" /> navigate
-          </span>
-          <span>
-            <Kbd keys="↵" /> run
-          </span>
-          <span>Agent Office Spatial Studio</span>
-        </footer>
-      </div>
-    </Dialog>
+                    : undefined
+                }
+                aria-hidden="true"
+              >
+                <IconComp size={14} strokeWidth={2.2} />
+              </span>
+              <VStack gap={0.5} style={{ minWidth: 0, flex: 1 }}>
+                <Text type="label" weight="medium">
+                  {item.label}
+                </Text>
+                <Text type="supporting">{aux.hint}</Text>
+              </VStack>
+            </HStack>
+            {aux.shortcut && <Kbd keys={aux.shortcut} />}
+          </HStack>
+        );
+      }}
+    />
   );
 };
 

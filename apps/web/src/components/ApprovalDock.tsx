@@ -64,7 +64,10 @@ export const ApprovalDock: React.FC<ApprovalDockProps> = React.memo(
                   onClick={handleApproveAll}
                 />
               )}
-              <Badge variant="error" label={`${approvalsList.length} pending`} />
+              <Badge
+                variant="error"
+                label={`${approvalsList.length} pending`}
+              />
             </HStack>
           </HStack>
 
@@ -86,9 +89,7 @@ export const ApprovalDock: React.FC<ApprovalDockProps> = React.memo(
                         label={`${req.risk.toUpperCase()} RISK`}
                       />
                     </HStack>
-                    <div>
-                      <Code>{req.action}</Code>
-                    </div>
+                    <Code>{req.action}</Code>
                     <Text type="supporting">{req.reason}</Text>
                   </VStack>
                 </StackItem>

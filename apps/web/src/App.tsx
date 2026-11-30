@@ -57,10 +57,7 @@ const DRAWER_TAB_STORAGE_KEY = "agent-office:drawer-tab";
 function loadInitialNightMode(): boolean {
   if (typeof window === "undefined") return false;
   try {
-    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === "true") return true;
-    if (saved === "false") return false;
-    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+    return window.localStorage.getItem(THEME_STORAGE_KEY) === "true";
   } catch {
     return false;
   }

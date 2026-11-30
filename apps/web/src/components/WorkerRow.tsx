@@ -1,6 +1,11 @@
 import React from "react";
 import type { AgentRoleId, RoleConfig } from "@agent-office/protocol";
+import { Avatar, AvatarStatusDot } from "@astryxdesign/core/Avatar";
 import { Badge } from "@astryxdesign/core/Badge";
+import { HStack } from "@astryxdesign/core/HStack";
+import { ListItem } from "@astryxdesign/core/List";
+import { Text } from "@astryxdesign/core/Text";
+import { VStack } from "@astryxdesign/core/VStack";
 import { useOfficeStore } from "../store/office-store.ts";
 import { resolveModelForRole } from "../store/provider-catalog.ts";
 
@@ -21,17 +26,6 @@ const ACTIVE_WORK_STATES = new Set([
   "standup",
   "handoff",
 ]);
-
-const ROLE_MONOGRAM: Record<AgentRoleId, string> = {
-  em: "EM",
-  pm: "PM",
-  tl: "TL",
-  fe: "FE",
-  be: "BE",
-  qa: "QA",
-  reviewer: "RV",
-  devops: "DO",
-};
 
 function formatCompactTokens(total: number): string {
   if (total >= 1_000_000) return `${(total / 1_000_000).toFixed(1)}M`;
@@ -75,77 +69,61 @@ export const WorkerRow: React.FC<WorkerRowProps> = React.memo(
     const isWaiting = status === "waiting_approval";
     const isError = status === "error";
     const isWorking = ACTIVE_WORK_STATES.has(status);
-    const monogram = ROLE_MONOGRAM[role.id] ?? role.id.slice(0, 2).toUpperCase();
+    const statusLabel = status.replace(/_/g, " ");
 
     return (
-      <li>
-        <button
-          type="button"
-          className="hud-list-row studio-worker-row"
-          data-selected={isSelected ? "true" : undefined}
-          data-attention={isWaiting || isError ? "true" : undefined}
-          data-active={isWorking ? "true" : undefined}
-          aria-current={isSelected ? "true" : undefined}
-          onClick={() => onInspect(role.id)}
-        >
-          <span
-            className="studio-avatar"
-            data-working={isWorking ? "true" : undefined}
-            style={{
-              background: `${role.tint}1f`,
-              borderColor: `${role.tint}55`,
-              color: role.tint,
-            }}
-            aria-hidden="true"
-          >
-            {monogram}
-            {isWorking && (
-              <span
-                className="studio-avatar-pulse"
-                style={{ background: role.tint }}
+      <ListItem
+        itemKey={role.id}
+        align="first-line"
+        isSelected={isSelected}
+        onClick={() => onInspect(role.id)}
+        startContent={
+          <Avatar
+            name={role.title}
+            size="sm"
+            tooltip={false}
+            status={
+              <AvatarStatusDot
+                variant={
+                  isWaiting || isError
+                    ? "error"
+                    : isWorking
+                      ? "success"
+                      : "neutral"
+                }
+                label={statusLabel}
               />
-            )}
-          </span>
-
-          <span className="hud-row-main">
-            <span className="hud-row-head">
-              <span className="hud-row-title">{role.title}</span>
-
-              <span className="hud-row-status">
-                {isWaiting ? (
-                  <Badge variant="error" label="Needs you" />
-                ) : isError ? (
-                  <Badge variant="error" label="Error" />
-                ) : isWorking ? (
-                  <Badge variant="orange" label={status} />
-                ) : (
-                  <span
-                    className="hud-status-quiet"
-                    data-state={status === "done" ? "done" : undefined}
-                  >
-                    {status}
-                  </span>
-                )}
-              </span>
-            </span>
-
-            <span className="hud-row-meta">
-              <span className="hud-mono-tag">{resolvedModel}</span>
+            }
+          />
+        }
+        label={role.title}
+        description={
+          <VStack gap={0}>
+            <HStack gap={2} vAlign="center" wrap="wrap">
+              <Text type="supporting" hasTabularNumbers>
+                {resolvedModel}
+              </Text>
               {totalTokens > 0 && (
-                <span className="studio-tok-chip">
+                <Text type="supporting" hasTabularNumbers>
                   {formatCompactTokens(totalTokens)} tok
                   {costUsd > 0 ? ` · $${costUsd.toFixed(3)}` : ""}
-                </span>
+                </Text>
               )}
-              {roleModel && <span className="studio-override-dot">override</span>}
-            </span>
-
-            <span className="hud-row-sub" title={detail}>
-              {detail}
-            </span>
-          </span>
-        </button>
-      </li>
+              {roleModel && <Text type="supporting">override</Text>}
+            </HStack>
+            <Text type="supporting">{detail}</Text>
+          </VStack>
+        }
+        endContent={
+          isWaiting ? (
+            <Badge variant="error" label="Needs you" />
+          ) : isError ? (
+            <Badge variant="error" label="Error" />
+          ) : (
+            <Text type="supporting">{statusLabel}</Text>
+          )
+        }
+      />
     );
   }
 );

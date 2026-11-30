@@ -4,6 +4,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Badge } from "@astryxdesign/core/Badge";
+import { Kbd } from "@astryxdesign/core/Kbd";
 import { Selector } from "@astryxdesign/core/Selector";
 import {
   SegmentedControl,
@@ -18,6 +19,7 @@ import {
   PanelRightOpen,
   Play,
   Plus,
+  Search,
   Settings,
   Sun,
   Telescope,
@@ -44,6 +46,7 @@ export interface HudDockProps {
   onOpenDrawerTab: (tab: DrawerTab) => void;
   onOpenDispatch: () => void;
   onOpenPipeline: () => void;
+  onOpenCommandPalette?: () => void;
 }
 
 export const HudDock: React.FC<HudDockProps> = React.memo(
@@ -57,6 +60,7 @@ export const HudDock: React.FC<HudDockProps> = React.memo(
     onOpenDrawerTab,
     onOpenDispatch,
     onOpenPipeline,
+    onOpenCommandPalette,
   }) => {
     const activeProvider = useOfficeStore((s) => s.snapshot.activeProvider);
     const activeModel = useOfficeStore((s) => s.snapshot.activeModel ?? null);
@@ -83,7 +87,8 @@ export const HudDock: React.FC<HudDockProps> = React.memo(
         PROVIDER_CATALOG.map((opt) => ({
           value: opt.id,
           label: opt.shortLabel,
-          description: opt.authMode === "jcode-oauth" ? "jcode OAuth" : "API Key / CLI",
+          description:
+            opt.authMode === "jcode-oauth" ? "jcode OAuth" : "API Key / CLI",
         })),
       []
     );
@@ -147,7 +152,7 @@ export const HudDock: React.FC<HudDockProps> = React.memo(
     );
 
     return (
-      <nav className="hud-surface hud-command-bar" aria-label="Office actions">
+      <nav className="hud-command-bar" aria-label="Office actions">
         <div className="hud-provider-slot">
           <Selector
             label="Active provider"
@@ -235,6 +240,18 @@ export const HudDock: React.FC<HudDockProps> = React.memo(
           />
         </div>
 
+        {onOpenCommandPalette && (
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<Icon icon={Search} />}
+            label="Search"
+            tooltip="Open Command Palette (Ctrl+K / Cmd+K)"
+            endContent={<Kbd keys="⌘K" />}
+            onClick={onOpenCommandPalette}
+          />
+        )}
+
         <IconButton
           size="sm"
           variant="ghost"
@@ -248,11 +265,7 @@ export const HudDock: React.FC<HudDockProps> = React.memo(
           size="sm"
           variant="ghost"
           icon={<Icon icon={nightMode ? Sun : Moon} />}
-          label={
-            nightMode
-              ? "Switch to Day theme"
-              : "Switch to Night theme"
-          }
+          label={nightMode ? "Switch to Day theme" : "Switch to Night theme"}
           tooltip={nightMode ? "Switch to Day mode" : "Switch to Night mode"}
           onClick={onToggleNightMode}
         />
