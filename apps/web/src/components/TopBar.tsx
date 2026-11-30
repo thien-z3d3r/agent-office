@@ -9,11 +9,13 @@ import { HudDock, type HudDockProps } from "./HudDock.tsx";
 
 export interface TopBarProps extends HudDockProps {
   onOpenCommandPalette: () => void;
+  onInspectRole?: (roleId: AgentRoleId) => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = React.memo((props) => {
   const connected = useOfficeStore((s) => s.connected);
   const rolesCount = useOfficeStore((s) => s.roles.length);
+  const setSelectedRole = useOfficeStore((s) => s.setSelectedRole);
   const vaultConnected = useOfficeStore((s) =>
     Boolean(s.vaultStatus?.connected)
   );
@@ -33,6 +35,12 @@ export const TopBar: React.FC<TopBarProps> = React.memo((props) => {
     let count = 0;
     for (const _ in s.snapshot.approvals) count += 1;
     return count;
+  });
+  const firstWaitingRoleId = useOfficeStore((s) => {
+    for (const id in s.snapshot.approvals) {
+      return s.snapshot.approvals[id]!.agentId;
+    }
+    return null;
   });
   const activeWorkersCount = useOfficeStore((s) => {
     let count = 0;
@@ -79,7 +87,27 @@ export const TopBar: React.FC<TopBarProps> = React.memo((props) => {
         </button>
 
         {approvalsCount > 0 && (
-          <Badge variant="error" label={`${approvalsCount} waiting`} />
+          <button
+            type="button"
+            className="hud-approval-pill-btn"
+            onClick={() => {
+              if (!firstWaitingRoleId) return;
+              if (props.onInspectRole) {
+                props.onInspectRole(firstWaitingRoleId);
+              } else {
+                setSelectedRole(firstWaitingRoleId);
+                props.onOpenDrawerTab("workers");
+              }
+            }}
+            title={
+              firstWaitingRoleId
+                ? `Inspect ${firstWaitingRoleId.toUpperCase()} (waiting for approval)`
+                : "Inspect waiting worker"
+            }
+            aria-label={`${approvalsCount} approval${approvalsCount === 1 ? "" : "s"} waiting, inspect worker`}
+          >
+            <Badge variant="error" label={`${approvalsCount} waiting`} />
+          </button>
         )}
       </div>
 

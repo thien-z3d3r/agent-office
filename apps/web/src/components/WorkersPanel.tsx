@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import type { AgentRoleId, RoleConfig } from "@agent-office/protocol";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
@@ -46,6 +46,8 @@ export const WorkersPanel: React.FC<WorkersPanelProps> = React.memo(
       return key;
     });
 
+    const [filterMode, setFilterMode] = useState<"all" | "active">("all");
+
     const sortedRoles = useMemo(
       () => sortRolesNeedingApprovalFirst(roles, waitingIdsKey),
       [roles, waitingIdsKey]
@@ -64,6 +66,14 @@ export const WorkersPanel: React.FC<WorkersPanelProps> = React.memo(
       }
       return { active, done, tokens };
     }, [roles, agents]);
+
+    const visibleRoles = useMemo(() => {
+      if (filterMode === "all") return sortedRoles;
+      return sortedRoles.filter((role) => {
+        const st = agents[role.id]?.status ?? "idle";
+        return st !== "idle" && st !== "done";
+      });
+    }, [sortedRoles, agents, filterMode]);
 
     return (
       <section
@@ -87,20 +97,65 @@ export const WorkersPanel: React.FC<WorkersPanelProps> = React.memo(
                 : "Standby"}
             </span>
           </div>
-          <div className="studio-squad-segments" aria-hidden="true">
+          <div
+            className="studio-squad-segments"
+            role="group"
+            aria-label="Squad status bar"
+          >
             {roles.map((r) => {
               const st = agents[r.id]?.status ?? "idle";
               const isLit = st !== "idle";
+              const isSelected = r.id === selectedRoleId;
+              const statusLabel = st.replace(/_/g, " ");
               return (
-                <span
+                <button
                   key={r.id}
+                  type="button"
                   className="studio-squad-seg"
                   data-state={st}
+                  data-selected={isSelected ? "true" : undefined}
+                  title={`${r.title} (${r.id.toUpperCase()}) - ${statusLabel}`}
+                  aria-label={`Inspect ${r.title} (${statusLabel})`}
+                  aria-pressed={isSelected}
+                  onClick={() => onInspectRole(r.id)}
                   style={{
                     background: isLit ? r.tint : undefined,
-                    opacity: st === "done" ? 0.55 : isLit ? 1 : 0.25,
+                    opacity: isSelected
+                      ? 1
+                      : st === "done"
+                        ? 0.55
+                        : isLit
+                          ? 1
+                          : 0.28,
+                    boxShadow: isSelected ? `0 0 0 1px ${r.tint}` : undefined,
                   }}
                 />
+              );
+            })}
+          </div>
+          <div
+            role="group"
+            aria-label="Filter workers"
+            className="studio-filter-row"
+          >
+            {(
+              [
+                { id: "all", label: `All (${roles.length})` },
+                { id: "active", label: `Active (${squadSummary.active})` },
+              ] as const
+            ).map((chip) => {
+              const isActive = filterMode === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  className="studio-filter-chip"
+                  data-active={isActive ? "true" : undefined}
+                  aria-pressed={isActive}
+                  onClick={() => setFilterMode(chip.id)}
+                >
+                  {chip.label}
+                </button>
               );
             })}
           </div>
@@ -124,16 +179,39 @@ export const WorkersPanel: React.FC<WorkersPanelProps> = React.memo(
             </div>
           )}
 
-          <ul className="hud-list">
-            {sortedRoles.map((role) => (
-              <WorkerRow
-                key={role.id}
-                role={role}
-                isSelected={role.id === selectedRoleId}
-                onInspect={onInspectRole}
+          {visibleRoles.length === 0 ? (
+            <div
+              style={{
+                padding: "18px 12px",
+                textAlign: "center",
+                fontSize: "0.75rem",
+                color: "var(--color-text-secondary)",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: "8px",
+              }}
+            >
+              <span>No active workers right now.</span>
+              <Button
+                size="sm"
+                variant="secondary"
+                label="Show all workers"
+                onClick={() => setFilterMode("all")}
               />
-            ))}
-          </ul>
+            </div>
+          ) : (
+            <ul className="hud-list">
+              {visibleRoles.map((role) => (
+                <WorkerRow
+                  key={role.id}
+                  role={role}
+                  isSelected={role.id === selectedRoleId}
+                  onInspect={onInspectRole}
+                />
+              ))}
+            </ul>
+          )}
         </div>
       </section>
     );

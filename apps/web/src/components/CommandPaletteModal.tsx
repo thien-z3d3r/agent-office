@@ -124,6 +124,7 @@ const CommandPaletteContent: React.FC<Omit<CommandPaletteModalProps, "open">> = 
         hint: "Wide studio floor view across all 4 pods",
         keywords: "camera office overview reset view",
         icon: LayoutGrid,
+        shortcut: "1",
         run: () => {
           onClose();
           onSelectCameraPreset("overview");
@@ -136,6 +137,7 @@ const CommandPaletteContent: React.FC<Omit<CommandPaletteModalProps, "open">> = 
         hint: "Gather all 8 agents into the meeting room",
         keywords: "camera standup meeting room sync",
         icon: Users,
+        shortcut: "2",
         run: () => {
           onClose();
           onSelectCameraPreset("meeting");
@@ -148,6 +150,7 @@ const CommandPaletteContent: React.FC<Omit<CommandPaletteModalProps, "open">> = 
         hint: "Elevated overlook above the studio",
         keywords: "camera loft telescope overview",
         icon: Telescope,
+        shortcut: "3",
         run: () => {
           onClose();
           onSelectCameraPreset("telescope");
@@ -160,6 +163,7 @@ const CommandPaletteContent: React.FC<Omit<CommandPaletteModalProps, "open">> = 
         hint: "Toggle warm porcelain daylight and twilight obsidian modes",
         keywords: "theme dark light day night mode",
         icon: nightMode ? Sun : Moon,
+        shortcut: "N",
         run: () => {
           onClose();
           onToggleNightMode();
@@ -172,6 +176,7 @@ const CommandPaletteContent: React.FC<Omit<CommandPaletteModalProps, "open">> = 
         hint: "Show or hide Squad, Pipeline & Queue side panel",
         keywords: "drawer sidebar panel toggle hide show",
         icon: LayoutGrid,
+        shortcut: "B",
         run: () => {
           onClose();
           onToggleDrawer();

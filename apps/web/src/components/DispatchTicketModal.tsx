@@ -4,6 +4,7 @@ import type {
   RiskTier,
   TicketSize,
 } from "@agent-office/protocol";
+import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { HStack } from "@astryxdesign/core/HStack";
@@ -14,7 +15,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { VStack } from "@astryxdesign/core/VStack";
-import { Send } from "lucide-react";
+import { Send, Workflow } from "lucide-react";
 import { useOfficeStore } from "../store/office-store.ts";
 import {
   countRoleModelOverrides,
@@ -27,6 +28,69 @@ export interface DispatchTicketModalProps {
   open: boolean;
   onClose: () => void;
 }
+
+interface TaskPreset {
+  id: string;
+  label: string;
+  badge: string;
+  title: string;
+  description: string;
+  size: TicketSize;
+  authorRole: "fe" | "be";
+  pipelineProfile: PipelineProfile;
+  riskTier: RiskTier;
+}
+
+const QUICK_TASK_PRESETS: readonly TaskPreset[] = [
+  {
+    id: "math-helper",
+    label: "Math Helper",
+    badge: "L · BE",
+    title: "Add multiply(a, b) to src/math.ts",
+    description:
+      "Implement multiply(a, b) with strict TypeScript types and unit verification.",
+    size: "L",
+    authorRole: "be",
+    pipelineProfile: "full-cloud-agent",
+    riskTier: "L2",
+  },
+  {
+    id: "ui-polish",
+    label: "UI Polish Fix",
+    badge: "S · FE",
+    title: "Fix responsive toolbar overflow on narrow viewports",
+    description:
+      "Adjust flex wrapping and spacing tokens in the top toolbar so controls remain accessible below 960px.",
+    size: "S",
+    authorRole: "fe",
+    pipelineProfile: "full-cloud-agent",
+    riskTier: "L1",
+  },
+  {
+    id: "api-rate-limit",
+    label: "API Rate Limiter",
+    badge: "M · BE",
+    title: "Add sliding-window rate limiter to /api/dispatch",
+    description:
+      "Enforce per-client request quotas with Retry-After headers and automated QA stress tests.",
+    size: "M",
+    authorRole: "be",
+    pipelineProfile: "full-cloud-agent",
+    riskTier: "L2",
+  },
+  {
+    id: "guarded-migration",
+    label: "Guarded Migration",
+    badge: "L3 · Local",
+    title: "Migrate credential store to rotated AES-256-GCM keys",
+    description:
+      "Add key-versioned envelope encryption with rollback checkpoint and strict Lethal Trifecta guardrails.",
+    size: "L",
+    authorRole: "be",
+    pipelineProfile: "local-model-lean",
+    riskTier: "L3",
+  },
+];
 
 const DispatchTicketModalContent: React.FC<{ onClose: () => void }> = ({
   onClose,
@@ -194,6 +258,35 @@ const DispatchTicketModalContent: React.FC<{ onClose: () => void }> = ({
 
   const titleMissing = Boolean(submitFeedback && !title.trim());
 
+  const applyPreset = (preset: TaskPreset) => {
+    setTitle(preset.title);
+    setDescription(preset.description);
+    setSize(preset.size);
+    setAuthorRole(preset.authorRole);
+    setPipelineProfile(preset.pipelineProfile);
+    setRiskTier(preset.riskTier);
+    if (submitFeedback) setSubmitFeedback(null);
+  };
+
+  const executionPlan = useMemo(() => {
+    const seat = authorRole.toUpperCase();
+    const stages =
+      size === "S"
+        ? ["EM", seat, "REV"]
+        : size === "M"
+          ? ["EM", seat, "REV", "QA"]
+          : ["PM", "TL", "EM", seat, "REV", "QA", "DEVOPS"];
+    const profileLabel =
+      pipelineProfile === "local-model-lean"
+        ? "Local Lean (32k)"
+        : "Cloud v2.0 (S0-S9)";
+    const runtimeLabel =
+      mode === "scripted"
+        ? "Scripted · $0"
+        : `Live · ${PROVIDER_META_BY_ID[activeProvider].shortLabel} · ${effectiveDefaultModel}`;
+    return { stages, profileLabel, runtimeLabel };
+  }, [activeProvider, authorRole, effectiveDefaultModel, mode, pipelineProfile, size]);
+
   return (
     <ModalDialog
       open
@@ -221,6 +314,37 @@ const DispatchTicketModalContent: React.FC<{ onClose: () => void }> = ({
           {submitFeedback && !titleMissing && (
             <Banner status="error" title="Dispatch failed" description={submitFeedback} />
           )}
+
+          <VStack gap={1.5}>
+            <HStack gap={1.5} vAlign="center" hAlign="between">
+              <Text type="label" weight="semibold">
+                Task Presets
+              </Text>
+              <Text type="supporting">1-click fill</Text>
+            </HStack>
+            <div className="dispatch-presets-grid">
+              {QUICK_TASK_PRESETS.map((preset) => {
+                const isActive =
+                  title.trim() === preset.title &&
+                  size === preset.size &&
+                  authorRole === preset.authorRole &&
+                  riskTier === preset.riskTier;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="dispatch-preset-chip"
+                    data-active={isActive ? "true" : undefined}
+                    aria-pressed={isActive}
+                    onClick={() => applyPreset(preset)}
+                  >
+                    <span className="dispatch-preset-title">{preset.label}</span>
+                    <span className="dispatch-preset-sub">{preset.badge}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </VStack>
 
           <TextInput
             label="Ticket Title"
@@ -291,6 +415,35 @@ const DispatchTicketModalContent: React.FC<{ onClose: () => void }> = ({
             options={modeOptions}
             onChange={(val) => setMode(val as "scripted" | "live")}
           />
+
+          <div
+            className="dispatch-plan-preview"
+            aria-label="Execution plan preview"
+          >
+            <HStack gap={1.5} vAlign="center">
+              <Icon icon={Workflow} size="xsm" color="accent" />
+              <span className="dispatch-plan-chain">
+                {executionPlan.stages.join(" -> ")}
+              </span>
+            </HStack>
+            <HStack gap={1.5} vAlign="center" wrap="wrap">
+              <Badge
+                variant={
+                  riskTier === "L3"
+                    ? "error"
+                    : riskTier === "L2"
+                      ? "orange"
+                      : "success"
+                }
+                label={riskTier}
+              />
+              <Badge variant="neutral" label={executionPlan.profileLabel} />
+              <Badge
+                variant={mode === "live" ? "orange" : "neutral"}
+                label={executionPlan.runtimeLabel}
+              />
+            </HStack>
+          </div>
 
           <HStack gap={2} vAlign="center" hAlign="between">
             <Switch

@@ -51,6 +51,42 @@ const CommandPaletteModal = lazy(() =>
 
 export type CameraPreset = "overview" | "meeting" | "telescope";
 
+const THEME_STORAGE_KEY = "agent-office:night-mode";
+const DRAWER_TAB_STORAGE_KEY = "agent-office:drawer-tab";
+
+function loadInitialNightMode(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === "true") return true;
+    if (saved === "false") return false;
+    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+  } catch {
+    return false;
+  }
+}
+
+function loadInitialDrawerTab(): DrawerTab {
+  if (typeof window === "undefined") return "workers";
+  try {
+    const saved = window.localStorage.getItem(DRAWER_TAB_STORAGE_KEY);
+    if (saved === "workers" || saved === "pipeline" || saved === "tasks") {
+      return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return "workers";
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  return Boolean(target.closest("[contenteditable='true'], [role='textbox'], [role='combobox']"));
+}
+
 export const App: React.FC = () => {
   const reducedMotion = useOfficeStore((s) => s.reducedMotion);
   const performanceMode = useOfficeStore((s) => s.performanceMode);
@@ -62,13 +98,13 @@ export const App: React.FC = () => {
 
   const [sceneReady, setSceneReady] = useState(false);
   const [loadPct, setLoadPct] = useState(20);
-  const [nightMode, setNightMode] = useState(false);
+  const [nightMode, setNightMode] = useState<boolean>(loadInitialNightMode);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("overview");
 
   const [drawerOpen, setDrawerOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 900 : true
   );
-  const [drawerTab, setDrawerTab] = useState<DrawerTab>("workers");
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>(loadInitialDrawerTab);
 
   const [dispatchModalOpen, setDispatchModalOpen] = useState(false);
   const [inspectorModalOpen, setInspectorModalOpen] = useState(false);
@@ -111,6 +147,22 @@ export const App: React.FC = () => {
   }, [stageInert, hudInert]);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, String(nightMode));
+    } catch {
+      // ignore storage errors
+    }
+  }, [nightMode]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(DRAWER_TAB_STORAGE_KEY, drawerTab);
+    } catch {
+      // ignore storage errors
+    }
+  }, [drawerTab]);
+
+  useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -119,11 +171,44 @@ export const App: React.FC = () => {
       }
       if (e.key === "Escape" && cameraPreset === "telescope" && !anyModalOpen) {
         setCameraPreset("overview");
+        return;
+      }
+      if (anyModalOpen || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableTarget(e.target)) return;
+
+      const key = e.key.toLowerCase();
+      if (key === "d") {
+        e.preventDefault();
+        setDispatchModalOpen(true);
+      } else if (key === "p") {
+        e.preventDefault();
+        setPipelineModalOpen(true);
+      } else if (key === "b") {
+        e.preventDefault();
+        setDrawerOpen((open) => !open);
+      } else if (key === "n") {
+        e.preventDefault();
+        setNightMode((n) => !n);
+      } else if (key === "1") {
+        e.preventDefault();
+        setCameraPreset("overview");
+      } else if (key === "2") {
+        e.preventDefault();
+        if (cameraPreset !== "meeting") {
+          void triggerStandup();
+        }
+        setCameraPreset("meeting");
+      } else if (key === "3") {
+        e.preventDefault();
+        setCameraPreset("telescope");
+      } else if (e.key === "?") {
+        e.preventDefault();
+        setPaletteOpen(true);
       }
     };
     window.addEventListener("keydown", onGlobalKey);
     return () => window.removeEventListener("keydown", onGlobalKey);
-  }, [cameraPreset, anyModalOpen]);
+  }, [cameraPreset, anyModalOpen, triggerStandup]);
 
   const openAgentInspector = useCallback(
     (roleId: AgentRoleId) => {
@@ -252,6 +337,7 @@ export const App: React.FC = () => {
             onOpenDispatch={handleOpenDispatch}
             onOpenPipeline={handleOpenPipeline}
             onOpenCommandPalette={handleOpenPalette}
+            onInspectRole={openAgentInspector}
           />
 
           <ErrorBanner />
@@ -266,7 +352,7 @@ export const App: React.FC = () => {
             onOpenPipeline={handleOpenPipeline}
           />
 
-          <EventFeed />
+          <EventFeed onInspectRole={openAgentInspector} />
 
           <PipelineDock
             onOpenBoard={handleOpenPipeline}
@@ -274,7 +360,7 @@ export const App: React.FC = () => {
             onInspectRole={openAgentInspector}
           />
 
-          <ApprovalDock />
+          <ApprovalDock onInspectRole={openAgentInspector} />
         </div>
 
         <Suspense fallback={null}>

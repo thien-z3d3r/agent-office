@@ -1,13 +1,16 @@
-import React from "react";
+import React, { useMemo } from "react";
 import type { AgentRoleId, Ticket } from "@agent-office/protocol";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
+import { Code } from "@astryxdesign/core/Code";
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import { HStack } from "@astryxdesign/core/HStack";
+import { Icon } from "@astryxdesign/core/Icon";
 import { TabList, Tab } from "@astryxdesign/core/TabList";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
+import { ChevronLeft, ChevronRight, Cpu, ShieldAlert } from "lucide-react";
 import { useOfficeStore } from "../store/office-store.ts";
 import {
   PROVIDER_META_BY_ID,
@@ -26,6 +29,9 @@ const AgentInspectorModalContent: React.FC<{ onClose: () => void }> = ({
   const roles = useOfficeStore((s) => s.roles);
   const selectedRoleId = useOfficeStore((s) => s.selectedRoleId);
   const setSelectedRole = useOfficeStore((s) => s.setSelectedRole);
+  const openSettingsModal = useOfficeStore((s) => s.openSettingsModal);
+  const approvals = useOfficeStore((s) => s.snapshot.approvals);
+  const resolveApproval = useOfficeStore((s) => s.resolveApproval);
   const activeProvider = useOfficeStore((s) => s.snapshot.activeProvider);
   const activeRuntime = useOfficeStore((s) => s.snapshot.activeRuntime);
   const activeModel = useOfficeStore((s) => s.snapshot.activeModel ?? null);
@@ -55,9 +61,29 @@ const AgentInspectorModalContent: React.FC<{ onClose: () => void }> = ({
   const selectedRole =
     roles.find((r) => r.id === selectedRoleId) ?? roles[0];
 
+  const roleApprovals = useMemo(
+    () =>
+      selectedRole
+        ? Object.values(approvals).filter(
+            (req) => req.agentId === selectedRole.id
+          )
+        : [],
+    [approvals, selectedRole]
+  );
+
   if (!selectedRole || !selectedAgentLive) {
     return null;
   }
+
+  const currentRoleIdx = roles.findIndex((r) => r.id === selectedRole.id);
+  const prevRole =
+    roles.length > 1 && currentRoleIdx >= 0
+      ? roles[(currentRoleIdx - 1 + roles.length) % roles.length]
+      : null;
+  const nextRole =
+    roles.length > 1 && currentRoleIdx >= 0
+      ? roles[(currentRoleIdx + 1) % roles.length]
+      : null;
 
   const resolvedModel = resolveModelForRole({
     provider: activeProvider,
@@ -141,10 +167,92 @@ const AgentInspectorModalContent: React.FC<{ onClose: () => void }> = ({
       }
       subheader={roleTabStrip}
       onClose={onClose}
-      footer={<Button variant="secondary" label="Done" onClick={onClose} />}
+      footer={
+        <HStack gap={2} vAlign="center" hAlign="between" width="100%" wrap="wrap">
+          <HStack gap={1.5} vAlign="center">
+            {prevRole && (
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<Icon icon={ChevronLeft} />}
+                label={`Prev (${prevRole.id.toUpperCase()})`}
+                onClick={() => setSelectedRole(prevRole.id)}
+              />
+            )}
+            {nextRole && (
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<Icon icon={ChevronRight} />}
+                label={`Next (${nextRole.id.toUpperCase()})`}
+                onClick={() => setSelectedRole(nextRole.id)}
+              />
+            )}
+          </HStack>
+
+          <HStack gap={2} vAlign="center">
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<Icon icon={Cpu} />}
+              label="Model Settings"
+              onClick={() => {
+                onClose();
+                openSettingsModal("models");
+              }}
+            />
+            <Button variant="secondary" label="Done" onClick={onClose} />
+          </HStack>
+        </HStack>
+      }
     >
       <div id="inspector-role-panel" role="tabpanel">
         <VStack gap={4}>
+          {roleApprovals.map((req) => (
+            <div
+              key={req.reqId}
+              className="inspector-approval-card"
+              role="region"
+              aria-label="Director approval request"
+            >
+              <VStack gap={2}>
+                <HStack gap={2} vAlign="center" hAlign="between" wrap="wrap">
+                  <HStack gap={1.5} vAlign="center" wrap="wrap">
+                    <Icon icon={ShieldAlert} size="sm" color="error" />
+                    <Text type="label" weight="semibold">
+                      Director Approval Required
+                    </Text>
+                    <Text type="supporting">
+                      {req.ticketId} · {req.kind}
+                    </Text>
+                    <Badge
+                      variant={req.risk === "high" ? "error" : "orange"}
+                      label={`${req.risk.toUpperCase()} RISK`}
+                    />
+                  </HStack>
+                  <HStack gap={1.5} vAlign="center">
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      label="Deny"
+                      onClick={() => void resolveApproval(req.reqId, false)}
+                    />
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      label="Approve"
+                      onClick={() => void resolveApproval(req.reqId, true)}
+                    />
+                  </HStack>
+                </HStack>
+                <div>
+                  <Code>{req.action}</Code>
+                </div>
+                <Text type="supporting">{req.reason}</Text>
+              </VStack>
+            </div>
+          ))}
+
           {(isLongDetail || selectedAgentLive.status === "error") && (
             <Banner
               status={selectedAgentLive.status === "error" ? "error" : "info"}
