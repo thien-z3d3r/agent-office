@@ -374,8 +374,8 @@ export function buildOfficeBoards(
                       )}`
                   )
               : [
-                  "Cross-vendor review rule active",
-                  "Reviewer never shares author vendor",
+                  "Single active provider drives all roles",
+                  "Reviewer audits diff in isolated stage",
                   "Director approval required for main merge",
                 ],
             "#d8a86a"

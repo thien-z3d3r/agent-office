@@ -566,3 +566,128 @@ test("officeReducer resets roleModels on cross-provider switch, preserves on sam
   assert.equal(state.agents.tl.model, "gemini-2.5-pro");
 });
 
+test("officeReducer tracks real cachedTok, accumulates spentUsd across turns, enforces smartZoneOk <= 40, and deduplicates lessons", () => {
+  let state = createInitialOfficeState();
+  state = officeReducer(state, {
+    id: "u-tkt",
+    ts: 1000,
+    t: "ticket.upsert",
+    ticket: {
+      id: "T-FIN",
+      title: "FinOps telemetry test",
+      description: "Verify honest usage accounting",
+      size: "M",
+      stage: "InProgress",
+      assignee: "be",
+      authorRole: "be",
+      reviewRounds: 0,
+      qaBounces: 0,
+      spentUsd: 0,
+      comments: [],
+      createdAt: 1000,
+      updatedAt: 1000,
+    },
+  });
+  state = officeReducer(state, {
+    id: "u-pipe",
+    ts: 1001,
+    t: "pipeline.upsert",
+    pipeline: {
+      ticketId: "T-FIN",
+      profile: "full-cloud-agent",
+      riskTier: "L2",
+      autonomyLevel: "A3",
+      lethalTrifectaClear: true,
+      currentStage: "S6",
+      contextUsagePct: 0,
+      smartZoneOk: true,
+      cacheHitPct: 0,
+      tokensInput: 0,
+      tokensCached: 0,
+      tokensOutput: 0,
+      spentUsd: 0,
+      ticketBudgetUsd: 1.0,
+      budgetBurnPct: 0,
+      circuitBreakerTripped: false,
+      retries: 0,
+      qaVerdict: "PENDING",
+      routedSkills: [],
+      stages: {
+        S0: { id: "S0", zone: "intake", label: "S0", shortLabel: "S0", role: "em", status: "passed" },
+        S1: { id: "S1", zone: "intake", label: "S1", shortLabel: "S1", role: "pm", status: "skipped" },
+        S2: { id: "S2", zone: "intake", label: "S2", shortLabel: "S2", role: "tl", status: "skipped" },
+        S3: { id: "S3", zone: "finops", label: "S3", shortLabel: "S3", role: "tl", status: "passed" },
+        S4: { id: "S4", zone: "finops", label: "S4", shortLabel: "S4", role: "em", status: "passed" },
+        S5: { id: "S5", zone: "execution", label: "S5", shortLabel: "S5", role: "tl", status: "passed" },
+        S6: { id: "S6", zone: "execution", label: "S6", shortLabel: "S6", role: "be", status: "active" },
+        S7: { id: "S7", zone: "execution", label: "S7", shortLabel: "S7", role: "devops", status: "pending" },
+        S8A: { id: "S8A", zone: "verification", label: "S8A", shortLabel: "S8A", role: "reviewer", status: "pending" },
+        S8B: { id: "S8B", zone: "verification", label: "S8B", shortLabel: "S8B", role: "qa", status: "pending" },
+        S9: { id: "S9", zone: "verification", label: "S9", shortLabel: "S9", role: "em", status: "pending" },
+      },
+      updatedAt: 1001,
+    },
+  });
+
+  // Turn 1: no cachedTok reported -> cacheHitPct stays 0 (not fabricated 72%).
+  state = officeReducer(state, {
+    id: "u-1",
+    ts: 1010,
+    t: "usage",
+    agentId: "be",
+    runId: "r1",
+    ticketId: "T-FIN",
+    provider: "claude",
+    inTok: 30_000,
+    outTok: 5_000,
+    costUsd: 0.4,
+  });
+  assert.equal(state.pipelines["T-FIN"]?.tokensCached, 0);
+  assert.equal(state.pipelines["T-FIN"]?.cacheHitPct, 0);
+  assert.equal(state.pipelines["T-FIN"]?.budgetBurnPct, 40);
+  assert.equal(state.pipelines["T-FIN"]?.smartZoneOk, true);
+  assert.equal(state.tickets["T-FIN"]?.spentUsd, 0.4);
+
+  // Turn 2: real cachedTok + pushes context above 40% (60k / 128k = 47%) and burn >= 80%.
+  state = officeReducer(state, {
+    id: "u-2",
+    ts: 1020,
+    t: "usage",
+    agentId: "be",
+    runId: "r1",
+    ticketId: "T-FIN",
+    provider: "claude",
+    inTok: 20_000,
+    outTok: 5_000,
+    cachedTok: 15_000,
+    costUsd: 0.45,
+  });
+  assert.equal(state.pipelines["T-FIN"]?.tokensCached, 15_000);
+  assert.equal(state.pipelines["T-FIN"]?.cacheHitPct, 30);
+  assert.equal(state.pipelines["T-FIN"]?.spentUsd, 0.85);
+  assert.equal(state.pipelines["T-FIN"]?.budgetBurnPct, 85);
+  assert.equal(state.pipelines["T-FIN"]?.circuitBreakerTripped, true);
+  assert.equal(state.pipelines["T-FIN"]?.smartZoneOk, false);
+  assert.equal(state.tickets["T-FIN"]?.spentUsd, 0.85);
+
+  // Duplicate compound lessons are collapsed.
+  state = officeReducer(state, {
+    id: "l-1",
+    ts: 1030,
+    t: "pipeline.lesson",
+    ticketId: "T-FIN",
+    category: "finops",
+    lesson: "Compact handoffs at 40%.",
+  });
+  state = officeReducer(state, {
+    id: "l-2",
+    ts: 1040,
+    t: "pipeline.lesson",
+    ticketId: "T-FIN",
+    category: "finops",
+    lesson: "Compact handoffs at 40%.",
+  });
+  assert.equal(state.compoundLessons.length, 1);
+});
+
+

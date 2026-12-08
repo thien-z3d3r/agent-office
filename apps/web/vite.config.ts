@@ -1,12 +1,25 @@
+import path from "node:path";
+import { createRequire } from "node:module";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+const require = createRequire(import.meta.url);
+const stoneFontsDir = path.join(
+  path.dirname(require.resolve("@astryxdesign/theme-stone/fonts.css")),
+  "fonts"
+);
+
 export default defineConfig({
   plugins: [react()],
+  resolve: {
+    alias: {
+      "@office-fonts": stoneFontsDir,
+    },
+  },
   build: {
     target: "es2022",
     cssCodeSplit: true,
-    chunkSizeWarningLimit: 700,
+    chunkSizeWarningLimit: 1000,
     rollupOptions: {
       output: {
         manualChunks(id) {
@@ -16,19 +29,6 @@ export default defineConfig({
           }
           if (normalized.includes("/node_modules/lucide-react/")) {
             return "icons-vendor";
-          }
-          if (normalized.includes("/node_modules/@astryxdesign/theme-")) {
-            return "astryx-theme";
-          }
-          if (normalized.includes("/node_modules/@astryxdesign/core/")) {
-            if (
-              normalized.includes("/CodeBlock") ||
-              normalized.includes("/highlight") ||
-              normalized.includes("/shiki")
-            ) {
-              return "astryx-code";
-            }
-            return "astryx-core";
           }
           if (
             normalized.includes("/node_modules/react/") ||

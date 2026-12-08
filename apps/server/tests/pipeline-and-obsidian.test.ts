@@ -13,6 +13,7 @@ import {
   assessLethalTrifecta,
   buildInitialPipelineState,
   inferQaVerdict,
+  inferReviewVerdict,
   routeSkillsForTicket,
 } from "../src/domain/pipeline.ts";
 import { ObsidianVaultPipelineAdapter } from "../src/adapters/obsidian/obsidian-vault-adapter.ts";
@@ -283,6 +284,95 @@ test("HTTP /api/pipeline/* endpoints and full ticket run sync with Obsidian vaul
     assert.ok(statusBody.pipelines[ticket.id]);
   } finally {
     await serverHandle.close();
+    fs.rmSync(tempVault, { recursive: true, force: true });
+  }
+});
+
+test("ObsidianVaultPipelineAdapter reports null KPIs on zero runs and allocates unique runIds under concurrency", async () => {
+  const tempVault = makeTempVault();
+  try {
+    const adapter = new ObsidianVaultPipelineAdapter(tempVault);
+    const initial = await adapter.getVaultStatus();
+    assert.equal(initial.connected, true);
+    assert.equal(initial.kpis.totalRuns, 0);
+    assert.equal(initial.kpis.firstPassQaRatePct, null);
+    assert.equal(initial.kpis.cloudAvgCacheHitPct, null);
+    assert.equal(initial.kpis.smartZoneCompliancePct, null);
+
+    const created = await Promise.all(
+      [1, 2, 3, 4].map((n) =>
+        adapter.createRunNote({
+          title: `Concurrent Run ${n}`,
+          ticketId: `T-C${n}`,
+          profile: "full-cloud-agent",
+          goal: `Goal ${n}`,
+          riskTier: "L1",
+          autonomyLevel: "A2",
+          modelPrimary: "gemini-2.5-pro",
+          budgetCapUsd: 2.0,
+        })
+      )
+    );
+    const ids = created.map((c) => c?.runId).filter(Boolean);
+    assert.equal(new Set(ids).size, 4, `Expected 4 unique runIds, got ${ids.join(", ")}`);
+  } finally {
+    fs.rmSync(tempVault, { recursive: true, force: true });
+  }
+});
+
+test("inferReviewVerdict and inferQaVerdict honor the final verdict token over negated earlier words", () => {
+  assert.equal(
+    inferReviewVerdict("Cannot mark as APPROVED yet. Verdict: CHANGES_REQUESTED"),
+    "CHANGES_REQUESTED"
+  );
+  assert.equal(
+    inferReviewVerdict("Previous round was CHANGES_REQUESTED, now fixed. Verdict: APPROVED"),
+    "APPROVED"
+  );
+  assert.equal(
+    inferReviewVerdict("Looks solid, LGTM."),
+    "APPROVED"
+  );
+  assert.equal(
+    inferQaVerdict("No CRITICAL_FAIL found after fix. Final verdict: PASS"),
+    "PASS"
+  );
+  assert.equal(
+    inferQaVerdict("Expected PASS, but auth check hit CRITICAL_FAIL"),
+    "CRITICAL_FAIL"
+  );
+  assert.equal(
+    inferQaVerdict("Unit tests PASS, formatting has MINOR_FAIL"),
+    "MINOR_FAIL"
+  );
+});
+
+test("ObsidianVaultPipelineAdapter allocates 4-digit sequence numbers past 999", async () => {
+  const tempVault = makeTempVault();
+  try {
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, "0");
+    const dd = String(now.getDate()).padStart(2, "0");
+    fs.writeFileSync(
+      path.join(tempVault, "Runs", `RUN-${yyyy}-${mm}${dd}-999 - Prior.md`),
+      "---\nrun_id: RUN-test-999\n---\n",
+      "utf8"
+    );
+    const adapter = new ObsidianVaultPipelineAdapter(tempVault);
+    const next = await adapter.createRunNote({
+      title: "Run Thousand",
+      ticketId: "T-1000",
+      profile: "full-cloud-agent",
+      goal: "Test 4-digit sequence",
+      riskTier: "L1",
+      autonomyLevel: "A2",
+      modelPrimary: "gemini-2.5-pro",
+      budgetCapUsd: 1.0,
+    });
+    assert.ok(next);
+    assert.equal(next.runId, `RUN-${yyyy}-${mm}${dd}-1000`);
+  } finally {
     fs.rmSync(tempVault, { recursive: true, force: true });
   }
 });

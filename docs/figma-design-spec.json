@@ -1,54 +1,64 @@
 {
-  "name": "Agent Office Spatial Studio v2",
-  "version": "2.0.0",
-  "designSystem": "@astryxdesign/core + agent-office custom theme",
-  "aesthetic": "Architectural Warm Porcelain (Day) / Obsidian Midnight Studio (Night) — inspired by Figma Spatial Chrome, Linear, and Apple Studio precision",
+  "name": "Agent Office Spatial Studio",
+  "version": "2.1.0",
+  "designSystem": "@astryxdesign/core + agent-office standalone theme",
+  "dials": {
+    "energy": 1,
+    "rhythm": 2,
+    "motion": 1
+  },
+  "aesthetic": "Neutral zinc architectural chrome (Day and Night) paired with a cel-shaded Three.js 3D engineering floor",
   "typography": {
-    "display": "Montserrat",
-    "body": "Figtree",
-    "mono": "JetBrains Mono"
+    "body": "Figtree (Latin 400-700)",
+    "mono": "JetBrains Mono (Latin 400-700)"
   },
   "tokens": {
     "day": {
-      "body": "#f5f0e8",
-      "surface": "#fcfaf6",
+      "body": "#f5f5f4",
+      "surface": "#ffffff",
       "card": "#ffffff",
-      "inkPrimary": "#1b1e30",
-      "inkSecondary": "#56596d",
-      "accent": "#d64e24",
-      "success": "#0b875b",
-      "warning": "#c47f0a",
-      "error": "#c9244b",
-      "border": "rgba(27, 30, 48, 0.11)"
+      "popover": "#ffffff",
+      "inkPrimary": "#18181b",
+      "inkSecondary": "#52525b",
+      "accent": "#18181b",
+      "onAccent": "#ffffff",
+      "success": "#15803d",
+      "warning": "#b45309",
+      "error": "#b91c1c",
+      "border": "rgba(24, 24, 27, 0.14)",
+      "controlBorder": "#85858f"
     },
     "night": {
-      "body": "#0f121e",
-      "surface": "#161a2b",
-      "card": "#1d2236",
-      "inkPrimary": "#f3efe7",
-      "inkSecondary": "#a8aec4",
-      "accent": "#ff8252",
-      "success": "#18c28c",
-      "warning": "#f4b942",
-      "error": "#f75577",
-      "border": "rgba(243, 239, 231, 0.12)"
+      "body": "#111113",
+      "surface": "#18181b",
+      "card": "#202024",
+      "popover": "#242429",
+      "inkPrimary": "#f4f4f5",
+      "inkSecondary": "#a1a1aa",
+      "accent": "#f4f4f5",
+      "onAccent": "#111113",
+      "success": "#4ade80",
+      "warning": "#fbbf24",
+      "error": "#f87171",
+      "border": "rgba(255, 255, 255, 0.14)",
+      "controlBorder": "#7c7c87"
     }
   },
   "frames": [
     {
       "id": "frame-spatial-hud",
       "name": "Spatial HUD Chrome (1440x900)",
-      "layout": "CSS Grid: TopBar (Brand + Spotlight Command Pill + Studio Controls), Right Inspector Drawer (372px), Bottom-Left Activity Pill, Bottom-Center Floating Spatial Pipeline Dock (S0-S9 Minimap)"
+      "layout": "CSS Grid: TopBar (Brand + Pipeline Status + Provider/Model/Camera/Dispatch/Search/Settings/Theme/Drawer), Right Workspace Drawer (372px), Bottom-Left Activity Ticker, Bottom-Center Pipeline Dock (S0-S9 Minimap)"
     },
     {
       "id": "frame-pipeline-studio",
-      "name": "Full AI Agent Pipeline Studio Modal (960px)",
-      "layout": "Dot-Grid Architectural Canvas with 4 Zone Columns (RPI-1, FinOps/FIC, RPI-2, RPI-3), Curved SVG Signal Connectors, Top-Accent Precision Node Cards, Zone 5 Safety Rail, Circular SVG KPI Gauges"
+      "name": "Full AI Agent Pipeline Modal (920px)",
+      "layout": "4 Zone Columns (RPI-1, FinOps/FIC, RPI-2, RPI-3), SVG Signal Rail (animated only during active stages), Zone 5 Guardrails Strip, Circular SVG KPI RingGauges, Obsidian Vault KPIs, and Compound Lessons"
     },
     {
       "id": "frame-command-palette",
-      "name": "Spotlight Command Palette (560px)",
-      "layout": "Keyboard-first Cmd+K action bar for Dispatch, Pipeline Studio, Role Inspection, Camera Presets, and Theme Switching"
+      "name": "Command Palette (560px)",
+      "layout": "Keyboard-first Ctrl+K / Cmd+K action bar for Dispatch, Pipeline Board, Role Inspection, Camera Presets, and Theme Switching"
     }
   ]
 }

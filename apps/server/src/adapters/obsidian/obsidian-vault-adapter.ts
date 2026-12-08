@@ -1,6 +1,6 @@
-import fs from "node:fs";
+import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
-import YAML from "yaml";
 import type {
   CreateObsidianRunInput,
   ObsidianCanvasEdge,
@@ -13,121 +13,92 @@ import type {
   ObsidianVaultStatus,
   UpdateObsidianRunInput,
 } from "../../ports/index.ts";
+import {
+  parseCompoundLessons,
+  sanitizeSlug,
+  serializeFrontmatter,
+  splitFrontmatter,
+  toBool,
+  toNum,
+  todayIsoDate,
+} from "./frontmatter.ts";
 
-export const DEFAULT_OBSIDIAN_WORKFLOW_DIR =
-  "/home/skadi/Documents/Obsidian Vault/Agentic Workflows";
+export const DEFAULT_OBSIDIAN_WORKFLOW_DIR = path.join(
+  os.homedir(),
+  "Documents",
+  "Obsidian Vault",
+  "Agentic Workflows"
+);
+
+const STATUS_CACHE_TTL_MS = 5_000;
+const CANVAS_CACHE_TTL_MS = 30_000;
 
 const EMPTY_KPIS: ObsidianVaultKpis = {
   totalRuns: 0,
   cloudRuns: 0,
   localRuns: 0,
-  firstPassQaRatePct: 0,
-  cloudAvgCacheHitPct: 0,
+  firstPassQaRatePct: null,
+  cloudAvgCacheHitPct: null,
   localOffloadRatioPct: 0,
-  smartZoneCompliancePct: 0,
+  smartZoneCompliancePct: null,
   totalCostUsd: 0,
 };
 
-function splitFrontmatter(raw: string): {
-  frontmatter: Record<string, unknown>;
-  body: string;
-} {
-  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (!match) {
-    return { frontmatter: {}, body: raw };
+function expandTilde(raw: string): string {
+  if (raw === "~") return os.homedir();
+  if (raw.startsWith("~/") || raw.startsWith("~\\")) {
+    return path.join(os.homedir(), raw.slice(2));
   }
+  return raw;
+}
+
+async function pathExists(p: string): Promise<boolean> {
   try {
-    const parsed = YAML.parse(match[1] ?? "");
-    const fm =
-      parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : {};
-    return { frontmatter: fm, body: match[2] ?? "" };
+    await fsp.access(p);
+    return true;
   } catch {
-    return { frontmatter: {}, body: raw };
+    return false;
   }
 }
 
-function serializeFrontmatter(
-  frontmatter: Record<string, unknown>,
-  body: string
-): string {
-  const yamlText = YAML.stringify(frontmatter).trimEnd();
-  return `---\n${yamlText}\n---\n${body.startsWith("\n") ? body : `\n${body}`}`;
-}
-
-function sanitizeSlug(title: string): string {
-  return (
-    title
-      .replace(/[^a-zA-Z0-9\s-]/g, "")
-      .trim()
-      .replace(/\s+/g, " ")
-      .slice(0, 48) || "Agent Run"
-  );
-}
-
-function todayIsoDate(): string {
-  const d = new Date();
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
-}
-
-function toNum(value: unknown, fallback = 0): number {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : fallback;
-}
-
-function toBool(value: unknown, fallback = true): boolean {
-  if (typeof value === "boolean") return value;
-  if (typeof value === "string") {
-    if (value.toLowerCase() === "true") return true;
-    if (value.toLowerCase() === "false") return false;
+async function statMtimeMs(p: string): Promise<number> {
+  try {
+    const st = await fsp.stat(p);
+    return st.mtimeMs;
+  } catch {
+    return 0;
   }
-  return fallback;
-}
-
-function parseCompoundLessons(markdown: string): ObsidianCompoundLesson[] {
-  const lessons: ObsidianCompoundLesson[] = [];
-  const lines = markdown.split(/\r?\n/);
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line.startsWith("- ")) continue;
-    const match = line.match(
-      /^-\s+(?:\[([^\]]+)\]\s*)?(?:\*\*([^:*]+)\*\*:\s*)?(.*)$/
-    );
-    if (!match) continue;
-    const meta = (match[1] ?? "").trim();
-    const category = (match[2] ?? "rule").trim();
-    let lesson = (match[3] ?? "").trim();
-    if (!lesson) continue;
-    let runId: string | undefined;
-    const runMatch = lesson.match(/\b((?:RUN|LOCAL)-\d{4}-\d{4}-\d{3})\b/);
-    if (runMatch) {
-      runId = runMatch[1];
-    }
-    const dateMatch = meta.match(/(\d{4}-\d{2}-\d{2})/);
-    const date = dateMatch ? dateMatch[1]! : todayIsoDate();
-    lessons.push({ date, category, runId, lesson });
-  }
-  return lessons.reverse().slice(0, 20);
 }
 
 export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
   private readonly workflowDir: string | null;
   private readonly runFileById = new Map<string, string>();
+  private statusCache: {
+    expiresAt: number;
+    stamp: string;
+    value: ObsidianVaultStatus;
+  } | null = null;
+  private readonly canvasCache = new Map<
+    string,
+    { expiresAt: number; mtimeMs: number; value: ObsidianCanvasGraph | null }
+  >();
+  private createQueue: Promise<unknown> = Promise.resolve();
 
   constructor(workflowDir?: string | null) {
-    this.workflowDir =
+    const raw =
       workflowDir === undefined
         ? process.env["OBSIDIAN_WORKFLOW_DIR"] ?? DEFAULT_OBSIDIAN_WORKFLOW_DIR
         : workflowDir;
+    this.workflowDir = raw ? expandTilde(raw) : null;
   }
 
-  private isConnected(): boolean {
-    return Boolean(this.workflowDir && fs.existsSync(this.workflowDir));
+  private invalidateStatusCache(): void {
+    this.statusCache = null;
+  }
+
+  private async isConnected(): Promise<boolean> {
+    if (!this.workflowDir) return false;
+    return pathExists(this.workflowDir);
   }
 
   private resolveRunsDir(): string | null {
@@ -136,7 +107,7 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
   }
 
   async getVaultStatus(): Promise<ObsidianVaultStatus> {
-    if (!this.isConnected() || !this.workflowDir) {
+    if (!this.workflowDir || !(await this.isConnected())) {
       return {
         connected: false,
         workflowDir: this.workflowDir ?? "",
@@ -158,35 +129,53 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
       "01 - Full AI Agent Workflow.md"
     );
 
+    const [runsMtime, lessonsMtime, canvasesMtime, modulesMtime] =
+      await Promise.all([
+        statMtimeMs(runsDir),
+        statMtimeMs(lessonsFile),
+        statMtimeMs(canvasesDir),
+        statMtimeMs(modulesDir),
+      ]);
+    const stamp = `${runsMtime}:${lessonsMtime}:${canvasesMtime}:${modulesMtime}`;
+    const now = Date.now();
+    if (
+      this.statusCache &&
+      this.statusCache.expiresAt > now &&
+      this.statusCache.stamp === stamp
+    ) {
+      return this.statusCache.value;
+    }
+
+    const [workflowRaw, canvasEntries, moduleEntries, runEntries, lessonsRaw] =
+      await Promise.all([
+        fsp.readFile(workflowDoc, "utf8").catch(() => null),
+        fsp.readdir(canvasesDir).catch(() => [] as string[]),
+        fsp.readdir(modulesDir).catch(() => [] as string[]),
+        fsp.readdir(runsDir).catch(() => [] as string[]),
+        fsp.readFile(lessonsFile, "utf8").catch(() => null),
+      ]);
+
     let workflowVersion = "2.0.0";
-    if (fs.existsSync(workflowDoc)) {
-      try {
-        const { frontmatter } = splitFrontmatter(
-          fs.readFileSync(workflowDoc, "utf8")
-        );
-        if (typeof frontmatter["version"] === "string") {
-          workflowVersion = frontmatter["version"];
-        }
-      } catch {
+    if (workflowRaw) {
+      const { frontmatter } = splitFrontmatter(workflowRaw);
+      if (typeof frontmatter["version"] === "string") {
+        workflowVersion = frontmatter["version"];
       }
     }
 
-    const canvasCount = fs.existsSync(canvasesDir)
-      ? fs.readdirSync(canvasesDir).filter((f) => f.endsWith(".canvas")).length
-      : 0;
-    const moduleCount = fs.existsSync(modulesDir)
-      ? fs.readdirSync(modulesDir).filter((f) => f.endsWith(".md")).length
-      : 0;
+    const canvasCount = canvasEntries.filter((f) => f.endsWith(".canvas")).length;
+    const moduleCount = moduleEntries.filter((f) => f.endsWith(".md")).length;
 
-    const runs: ObsidianRunSummary[] = [];
-    if (fs.existsSync(runsDir)) {
-      for (const file of fs.readdirSync(runsDir)) {
-        if (!file.endsWith(".md")) continue;
+    const mdRunFiles = runEntries.filter((f) => f.endsWith(".md"));
+    const parsedRuns = await Promise.all(
+      mdRunFiles.map(async (file): Promise<ObsidianRunSummary | null> => {
         const abs = path.join(runsDir, file);
         try {
-          const { frontmatter } = splitFrontmatter(fs.readFileSync(abs, "utf8"));
+          const { frontmatter } = splitFrontmatter(
+            await fsp.readFile(abs, "utf8")
+          );
           const runId = String(frontmatter["run_id"] ?? "").trim();
-          if (!runId) continue;
+          if (!runId) return null;
           this.runFileById.set(runId, abs);
           const profile =
             frontmatter["profile"] === "local-model-lean"
@@ -196,7 +185,7 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
             toNum(frontmatter["tokens_total"], 0) ||
             toNum(frontmatter["tokens_input"], 0) +
               toNum(frontmatter["tokens_output"], 0);
-          runs.push({
+          return {
             runId,
             title: String(frontmatter["title"] ?? file.replace(/\.md$/, "")),
             file,
@@ -211,12 +200,16 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
             costUsd: toNum(frontmatter["cost_usd"], 0),
             qaVerdict: String(frontmatter["qa_verdict"] ?? "PENDING"),
             updated: String(frontmatter["updated"] ?? ""),
-          });
+          };
         } catch {
+          return null;
         }
-      }
-    }
+      })
+    );
 
+    const runs = parsedRuns.filter(
+      (r): r is ObsidianRunSummary => r !== null
+    );
     runs.sort((a, b) => b.runId.localeCompare(a.runId));
 
     const totalRuns = runs.length;
@@ -232,24 +225,21 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
     );
     const cloudCacheAvg =
       measuredCloudRuns.length > 0
-        ? measuredCloudRuns.reduce((acc, r) => acc + r.cacheHitPct, 0) /
-          measuredCloudRuns.length
-        : 0;
+        ? Math.round(
+            (measuredCloudRuns.reduce((acc, r) => acc + r.cacheHitPct, 0) /
+              measuredCloudRuns.length) *
+              10
+          ) / 10
+        : null;
     const totalCostUsd = Number(
       runs.reduce((acc, r) => acc + r.costUsd, 0).toFixed(4)
     );
 
-    let recentLessons: ObsidianCompoundLesson[] = [];
-    if (fs.existsSync(lessonsFile)) {
-      try {
-        recentLessons = parseCompoundLessons(
-          fs.readFileSync(lessonsFile, "utf8")
-        );
-      } catch {
-      }
-    }
+    const recentLessons: ObsidianCompoundLesson[] = lessonsRaw
+      ? parseCompoundLessons(lessonsRaw)
+      : [];
 
-    return {
+    const result: ObsidianVaultStatus = {
       connected: true,
       workflowDir: this.workflowDir,
       workflowVersion,
@@ -262,8 +252,8 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
         firstPassQaRatePct:
           qaMeasured.length > 0
             ? Math.round((qaPassed.length / qaMeasured.length) * 1000) / 10
-            : 100,
-        cloudAvgCacheHitPct: Math.round(cloudCacheAvg * 10) / 10,
+            : null,
+        cloudAvgCacheHitPct: cloudCacheAvg,
         localOffloadRatioPct:
           totalRuns > 0
             ? Math.round((localRunsList.length / totalRuns) * 1000) / 10
@@ -271,34 +261,51 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
         smartZoneCompliancePct:
           totalRuns > 0
             ? Math.round((smartZoneCount / totalRuns) * 1000) / 10
-            : 100,
+            : null,
         totalCostUsd,
       },
       recentRuns: runs.slice(0, 12),
       recentLessons,
     };
+
+    this.statusCache = {
+      expiresAt: Date.now() + STATUS_CACHE_TTL_MS,
+      stamp,
+      value: result,
+    };
+    return result;
   }
 
   async getPipelineCanvas(
     profile: "cloud" | "local" = "cloud"
   ): Promise<ObsidianCanvasGraph | null> {
-    if (!this.isConnected() || !this.workflowDir) return null;
+    if (!this.workflowDir || !(await this.isConnected())) return null;
     const filename =
       profile === "local"
         ? "Local Model Lean Pipeline.canvas"
         : "Full AI Agent Pipeline.canvas";
     const abs = path.join(this.workflowDir, "Canvases", filename);
-    if (!fs.existsSync(abs)) return null;
+    const mtimeMs = await statMtimeMs(abs);
+    if (!mtimeMs) return null;
+
+    const cached = this.canvasCache.get(abs);
+    if (cached && cached.expiresAt > Date.now() && cached.mtimeMs === mtimeMs) {
+      return cached.value;
+    }
 
     try {
-      const parsed = JSON.parse(fs.readFileSync(abs, "utf8")) as {
+      const parsed = JSON.parse(await fsp.readFile(abs, "utf8")) as {
         nodes?: Array<Record<string, unknown>>;
         edges?: Array<Record<string, unknown>>;
       };
       const nodes: ObsidianCanvasNode[] = (parsed.nodes ?? []).map((n) => {
         const text = String(n["text"] ?? "");
         const label = String(n["label"] ?? "");
-        const firstLine = (label || text.split(/\r?\n/)[0] || String(n["id"] ?? "")).trim();
+        const firstLine = (
+          label ||
+          text.split(/\r?\n/)[0] ||
+          String(n["id"] ?? "")
+        ).trim();
         return {
           id: String(n["id"] ?? ""),
           type: String(n["type"] ?? "text"),
@@ -317,12 +324,18 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
         toNode: String(e["toNode"] ?? ""),
         label: typeof e["label"] === "string" ? e["label"] : undefined,
       }));
-      return {
+      const graph: ObsidianCanvasGraph = {
         name: filename.replace(/\.canvas$/, ""),
         path: `Agentic Workflows/Canvases/${filename}`,
         nodes,
         edges,
       };
+      this.canvasCache.set(abs, {
+        expiresAt: Date.now() + CANVAS_CACHE_TTL_MS,
+        mtimeMs,
+        value: graph,
+      });
+      return graph;
     } catch {
       return null;
     }
@@ -331,9 +344,17 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
   async createRunNote(
     input: CreateObsidianRunInput
   ): Promise<{ runId: string; filePath: string } | null> {
-    if (!this.isConnected() || !this.workflowDir) return null;
+    const task = this.createQueue.then(() => this.createRunNoteSerialized(input));
+    this.createQueue = task.catch(() => undefined);
+    return task;
+  }
+
+  private async createRunNoteSerialized(
+    input: CreateObsidianRunInput
+  ): Promise<{ runId: string; filePath: string } | null> {
+    if (!this.workflowDir || !(await this.isConnected())) return null;
     const runsDir = this.resolveRunsDir()!;
-    fs.mkdirSync(runsDir, { recursive: true });
+    await fsp.mkdir(runsDir, { recursive: true });
 
     const today = todayIsoDate();
     const dateStamp = today.replace(/-/g, "");
@@ -342,67 +363,83 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
         ? `LOCAL-${dateStamp.slice(0, 4)}-${dateStamp.slice(4)}`
         : `RUN-${dateStamp.slice(0, 4)}-${dateStamp.slice(4)}`;
 
+    const existingFiles = await fsp.readdir(runsDir);
     let maxSeq = 0;
-    for (const file of fs.readdirSync(runsDir)) {
-      const m = file.match(new RegExp(`${prefix}-(\\d{3})`));
+    const seqRe = new RegExp(`${prefix}-(\\d{3,})`);
+    for (const file of existingFiles) {
+      const m = file.match(seqRe);
       if (m) {
         maxSeq = Math.max(maxSeq, Number(m[1]));
       }
     }
-    const runId = `${prefix}-${String(maxSeq + 1).padStart(3, "0")}`;
+
     const slug = sanitizeSlug(input.title);
-    const filename = `${runId} - ${slug}.md`;
-    const absPath = path.join(runsDir, filename);
+    for (let attempt = 1; attempt <= 20; attempt++) {
+      const runId = `${prefix}-${String(maxSeq + attempt).padStart(3, "0")}`;
+      const filename = `${runId} - ${slug}.md`;
+      const absPath = path.join(runsDir, filename);
 
-    const frontmatter: Record<string, unknown> = {
-      title: input.title,
-      type: "agent-run",
-      run_id: runId,
-      ticket_id: input.ticketId,
-      profile: input.profile,
-      status: "running",
-      risk_tier: input.riskTier,
-      autonomy_level: input.autonomyLevel,
-      model_primary: input.modelPrimary,
-      budget_cap_usd: input.budgetCapUsd,
-      git_checkpoint: input.gitCheckpoint ?? "",
-      tokens_input: 0,
-      tokens_cached: 0,
-      tokens_output: 0,
-      tokens_total: 0,
-      cache_hit_pct: 0,
-      smart_zone_ok: true,
-      cost_usd: 0,
-      duration_min: 0,
-      retries: 0,
-      escalated_to_cloud: false,
-      qa_verdict: "PENDING",
-      created: today,
-      updated: today,
-      tags: ["agent-run", "agent-office", input.profile],
-    };
+      const frontmatter: Record<string, unknown> = {
+        title: input.title,
+        type: "agent-run",
+        run_id: runId,
+        ticket_id: input.ticketId,
+        profile: input.profile,
+        status: "running",
+        risk_tier: input.riskTier,
+        autonomy_level: input.autonomyLevel,
+        model_primary: input.modelPrimary,
+        budget_cap_usd: input.budgetCapUsd,
+        git_checkpoint: input.gitCheckpoint ?? "",
+        tokens_input: 0,
+        tokens_cached: 0,
+        tokens_output: 0,
+        tokens_total: 0,
+        cache_hit_pct: 0,
+        smart_zone_ok: true,
+        cost_usd: 0,
+        duration_min: 0,
+        retries: 0,
+        escalated_to_cloud: false,
+        qa_verdict: "PENDING",
+        created: today,
+        updated: today,
+        tags: ["agent-run", "agent-office", input.profile],
+      };
 
-    const body = [
-      `# ${runId}: ${input.title}`,
-      "",
-      `> Synced live from **Agent Office** (\`${input.ticketId}\`) using [[01 - Full AI Agent Workflow]].`,
-      "",
-      "## Goal",
-      input.goal || input.title,
-      "",
-      "## Pipeline Telemetry",
-      `- **Risk / Autonomy:** \`${input.riskTier}\` / \`${input.autonomyLevel}\``,
-      `- **Primary Model:** \`${input.modelPrimary}\``,
-      `- **Rollback Checkpoint:** \`${input.gitCheckpoint || "main"}\``,
-      "",
-    ].join("\n");
+      const body = [
+        `# ${runId}: ${input.title}`,
+        "",
+        `> Synced live from **Agent Office** (\`${input.ticketId}\`) using [[01 - Full AI Agent Workflow]].`,
+        "",
+        "## Goal",
+        input.goal || input.title,
+        "",
+        "## Pipeline Telemetry",
+        `- **Risk / Autonomy:** \`${input.riskTier}\` / \`${input.autonomyLevel}\``,
+        `- **Primary Model:** \`${input.modelPrimary}\``,
+        `- **Rollback Checkpoint:** \`${input.gitCheckpoint || "main"}\``,
+        "",
+      ].join("\n");
 
-    fs.writeFileSync(absPath, serializeFrontmatter(frontmatter, body), "utf8");
-    this.runFileById.set(runId, absPath);
-    return {
-      runId,
-      filePath: `Agentic Workflows/Runs/${filename}`,
-    };
+      try {
+        await fsp.writeFile(absPath, serializeFrontmatter(frontmatter, body), {
+          encoding: "utf8",
+          flag: "wx",
+        });
+        this.runFileById.set(runId, absPath);
+        this.invalidateStatusCache();
+        return {
+          runId,
+          filePath: `Agentic Workflows/Runs/${filename}`,
+        };
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === "EEXIST") continue;
+        throw err;
+      }
+    }
+    return null;
   }
 
   async updateRunNote(
@@ -410,23 +447,20 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
     updates: UpdateObsidianRunInput,
     appendMarkdown?: string
   ): Promise<boolean> {
-    if (!this.isConnected() || !this.workflowDir) return false;
+    if (!this.workflowDir || !(await this.isConnected())) return false;
     let absPath = this.runFileById.get(runId);
-    if (!absPath || !fs.existsSync(absPath)) {
+    if (!absPath || !(await pathExists(absPath))) {
       const runsDir = this.resolveRunsDir()!;
-      if (fs.existsSync(runsDir)) {
-        const match = fs
-          .readdirSync(runsDir)
-          .find((f) => f.startsWith(runId) && f.endsWith(".md"));
-        if (match) {
-          absPath = path.join(runsDir, match);
-          this.runFileById.set(runId, absPath);
-        }
+      const files = await fsp.readdir(runsDir).catch(() => [] as string[]);
+      const match = files.find((f) => f.startsWith(runId) && f.endsWith(".md"));
+      if (match) {
+        absPath = path.join(runsDir, match);
+        this.runFileById.set(runId, absPath);
       }
     }
-    if (!absPath || !fs.existsSync(absPath)) return false;
+    if (!absPath || !(await pathExists(absPath))) return false;
 
-    const raw = fs.readFileSync(absPath, "utf8");
+    const raw = await fsp.readFile(absPath, "utf8");
     const { frontmatter, body } = splitFrontmatter(raw);
     const nextFm: Record<string, unknown> = {
       ...frontmatter,
@@ -464,7 +498,12 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
     const nextBody = appendMarkdown
       ? `${body.trimEnd()}\n\n${appendMarkdown.trim()}\n`
       : body;
-    fs.writeFileSync(absPath, serializeFrontmatter(nextFm, nextBody), "utf8");
+    await fsp.writeFile(
+      absPath,
+      serializeFrontmatter(nextFm, nextBody),
+      "utf8"
+    );
+    this.invalidateStatusCache();
     return true;
   }
 
@@ -473,13 +512,13 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
     category: string;
     runId?: string;
   }): Promise<boolean> {
-    if (!this.isConnected() || !this.workflowDir) return false;
+    if (!this.workflowDir || !(await this.isConnected())) return false;
     const lessonText = input.lesson.trim();
     if (!lessonText) return false;
 
     const lessonsFile = path.join(this.workflowDir, "Compound Lessons.md");
     const today = todayIsoDate();
-    if (!fs.existsSync(lessonsFile)) {
+    if (!(await pathExists(lessonsFile))) {
       const header = [
         "---",
         "title: Compound Engineering Lessons",
@@ -492,12 +531,13 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
         "# Compound Engineering Lessons",
         "",
       ].join("\n");
-      fs.writeFileSync(lessonsFile, header, "utf8");
+      await fsp.writeFile(lessonsFile, header, "utf8");
     }
 
     const suffix = input.runId ? ` (${input.runId})` : "";
     const entry = `- [${today}] **${input.category}**: ${lessonText}${suffix}\n`;
-    fs.appendFileSync(lessonsFile, entry, "utf8");
+    await fsp.appendFile(lessonsFile, entry, "utf8");
+    this.invalidateStatusCache();
     return true;
   }
 }

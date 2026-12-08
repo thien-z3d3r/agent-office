@@ -11,13 +11,13 @@ office:
   worktreesDir: "./.worktrees"
 
 obsidian:
-  workflowDir: "/home/skadi/Documents/Obsidian Vault/Agentic Workflows"
+  workflowDir: "~/Documents/Obsidian Vault/Agentic Workflows"
   autoSync: true
 
 providers:
   antigravity:
     authMode: "jcode-oauth"
-    binary: "/home/skadi/.local/bin/jcode"
+    binary: "jcode"
     jcodeProvider: "antigravity"
     # Uses local jcode CLI OAuth state; the server never reads or proxies raw OAuth tokens.
   claude:
@@ -26,7 +26,7 @@ providers:
     jcodeProvider: "anthropic-api"
   openai_oauth:
     authMode: "jcode-oauth"
-    binary: "/home/skadi/.local/bin/jcode"
+    binary: "jcode"
     jcodeProvider: "openai"
   openai_api:
     authMode: "api-key"
@@ -83,7 +83,7 @@ roles:
     tint: "#06b6d4"
     accessory: "headphones"
     tools: ["read", "grep", "write", "apply_patch", "bash", "board.comment", "ask_agent"]
-    allowCommands: ["git status", "git diff *", "git add *", "git commit *", "pnpm --filter @agent-office/web typecheck", "pnpm --filter @agent-office/web test *"]
+    allowCommands: ["git status", "git diff *", "git add *", "git commit *", "npm run typecheck", "npm --workspace @agent-office/web run build", "npm test"]
 
   - id: be
     title: "Backend Engineer"
@@ -91,7 +91,7 @@ roles:
     tint: "#10b981"
     accessory: "coffee_mug"
     tools: ["read", "grep", "write", "apply_patch", "bash", "board.comment", "ask_agent"]
-    allowCommands: ["git status", "git diff *", "git add *", "git commit *", "pnpm --filter @agent-office/server typecheck", "pnpm --filter @agent-office/server test *"]
+    allowCommands: ["git status", "git diff *", "git add *", "git commit *", "npm run typecheck", "npm test"]
 
   - id: qa
     title: "QA Engineer"
@@ -99,7 +99,7 @@ roles:
     tint: "#f59e0b"
     accessory: "visor"
     tools: ["read", "grep", "write:**/*.test.ts", "write:tests/**", "run_command", "board.comment", "board.report_bug"]
-    allowCommands: ["pnpm test", "pnpm -r test", "pnpm vitest *", "pnpm playwright test *", "git status", "git diff *"]
+    allowCommands: ["npm test", "npm run typecheck", "npm run arch:check", "npm run assets:check", "git status", "git diff *"]
 
   - id: reviewer
     title: "Code Reviewer / Security"
@@ -115,4 +115,4 @@ roles:
     tint: "#14b8a6"
     accessory: "hardhat"
     tools: ["read", "grep", "write:Dockerfile*", "write:.github/**", "write:scripts/**", "run_command", "board.comment"]
-    allowCommands: ["pnpm -r build", "pnpm -r lint", "pnpm -r typecheck", "pnpm depcruise", "pnpm assets:check", "git status", "git log *"]
+    allowCommands: ["npm run build", "npm run typecheck", "npm run arch:check", "npm run assets:check", "git status", "git log *"]

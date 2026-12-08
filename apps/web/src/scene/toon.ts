@@ -184,8 +184,22 @@ export function roundedBox(
   geo.rotateX(-Math.PI / 2);
   geo.translate(0, -h / 2, 0);
   geo.computeVertexNormals();
+  geo.userData.shared = true;
   roundedBoxCache.set(key, geo);
   return geo;
+}
+
+export function disposeUnsharedGeometries(root: THREE.Object3D): void {
+  const seen = new Set<THREE.BufferGeometry>();
+  root.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh || !m.geometry) return;
+    if (m.geometry.userData?.shared) return;
+    seen.add(m.geometry);
+  });
+  for (const geo of seen) {
+    geo.dispose();
+  }
 }
 
 export interface TextOpts {

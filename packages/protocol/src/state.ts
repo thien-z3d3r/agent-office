@@ -1,14 +1,26 @@
+import {
+  ALL_PIPELINE_STAGE_IDS,
+  ALL_PROVIDER_IDS,
+  ALL_ROLE_IDS,
+  PROVIDER_DEFAULT_MODELS,
+} from "./constants/index.ts";
 import type {
   AgentRoleId,
   AgentStatus,
   CompoundLessonEntry,
-  PipelineStageId,
   PipelineRunState,
   ProviderId,
   RuntimeKind,
   TaskTableRow,
   Ticket,
-} from "./schemas.ts";
+} from "./schemas/index.ts";
+
+export {
+  ALL_PIPELINE_STAGE_IDS,
+  ALL_PROVIDER_IDS,
+  ALL_ROLE_IDS,
+  PROVIDER_DEFAULT_MODELS,
+};
 
 export interface AgentLiveState {
   id: AgentRoleId;
@@ -52,40 +64,6 @@ export interface OfficeStateSnapshot {
   totalCostUsd: number;
   eventCount: number;
 }
-
-export const ALL_PIPELINE_STAGE_IDS: readonly PipelineStageId[] = [
-  "S0",
-  "S1",
-  "S2",
-  "S3",
-  "S4",
-  "S5",
-  "S6",
-  "S7",
-  "S8A",
-  "S8B",
-  "S9",
-];
-
-export const ALL_ROLE_IDS: readonly AgentRoleId[] = [
-  "em",
-  "pm",
-  "tl",
-  "fe",
-  "be",
-  "qa",
-  "reviewer",
-  "devops",
-];
-
-export const PROVIDER_DEFAULT_MODELS: Record<ProviderId, string> = {
-  antigravity: "gemini-2.5-pro",
-  claude: "claude-sonnet-4-5-20250929",
-  openai_oauth: "gpt-5.4",
-  openai_api: "gpt-4.1",
-  kimi_code: "kimi-for-coding",
-  gemini: "gemini-2.5-flash",
-};
 
 export function normalizeRoleModels(
   input?: Partial<Record<AgentRoleId, string | null>> | null

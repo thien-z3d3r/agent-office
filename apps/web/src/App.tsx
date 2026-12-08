@@ -9,47 +9,46 @@ import React, {
 } from "react";
 import type { AgentRoleId } from "@agent-office/protocol";
 import { Theme } from "@astryxdesign/core/theme";
-import "./styles/office.css";
+import "./styles/index.css";
 import { themes, defaultThemeSlug } from "./astryx-themes.ts";
 import { useOfficeStore } from "./store/office-store.ts";
+import type { CameraPreset, DrawerTab } from "./types/ui.ts";
 import { OfficeCanvas } from "./scene/OfficeCanvas.tsx";
 import { onModelsProgress } from "./scene/models.ts";
-import { LoadingOverlay } from "./components/LoadingOverlay.tsx";
-import { TelescopeOverlay } from "./components/TelescopeOverlay.tsx";
-import { TopBar } from "./components/TopBar.tsx";
-import { ErrorBanner } from "./components/ErrorBanner.tsx";
-import { SidePanel, type DrawerTab } from "./components/SidePanel.tsx";
-import { EventFeed } from "./components/EventFeed.tsx";
-import { ApprovalDock } from "./components/ApprovalDock.tsx";
-import { PipelineDock } from "./components/PipelineDock.tsx";
+import { LoadingOverlay } from "./features/hud/LoadingOverlay.tsx";
+import { TelescopeOverlay } from "./features/hud/TelescopeOverlay.tsx";
+import { TopBar } from "./features/hud/TopBar.tsx";
+import { ErrorBanner } from "./features/hud/ErrorBanner.tsx";
+import { SidePanel } from "./features/drawer/SidePanel.tsx";
+import { EventFeed } from "./features/activity/EventFeed.tsx";
+import { ApprovalDock } from "./features/approvals/ApprovalDock.tsx";
+import { PipelineDock } from "./features/pipeline/PipelineDock.tsx";
 
 const DispatchTicketModal = lazy(() =>
-  import("./components/DispatchTicketModal.tsx").then((m) => ({
+  import("./features/dispatch/DispatchTicketModal.tsx").then((m) => ({
     default: m.DispatchTicketModal,
   }))
 );
 const AgentInspectorModal = lazy(() =>
-  import("./components/AgentInspectorModal.tsx").then((m) => ({
+  import("./features/inspector/AgentInspectorModal.tsx").then((m) => ({
     default: m.AgentInspectorModal,
   }))
 );
 const PipelineBoardModal = lazy(() =>
-  import("./components/PipelineBoardModal.tsx").then((m) => ({
+  import("./features/pipeline/PipelineBoardModal.tsx").then((m) => ({
     default: m.PipelineBoardModal,
   }))
 );
 const ProvidersModal = lazy(() =>
-  import("./components/ProvidersModal.tsx").then((m) => ({
+  import("./features/providers/ProvidersModal.tsx").then((m) => ({
     default: m.ProvidersModal,
   }))
 );
 const CommandPaletteModal = lazy(() =>
-  import("./components/CommandPaletteModal.tsx").then((m) => ({
+  import("./features/command-palette/CommandPaletteModal.tsx").then((m) => ({
     default: m.CommandPaletteModal,
   }))
 );
-
-export type CameraPreset = "overview" | "meeting" | "telescope";
 
 const THEME_STORAGE_KEY = "agent-office:night-mode";
 const DRAWER_TAB_STORAGE_KEY = "agent-office:drawer-tab";
@@ -67,11 +66,15 @@ function loadInitialDrawerTab(): DrawerTab {
   if (typeof window === "undefined") return "workers";
   try {
     const saved = window.localStorage.getItem(DRAWER_TAB_STORAGE_KEY);
-    if (saved === "workers" || saved === "pipeline" || saved === "tasks") {
+    if (
+      saved === "workers" ||
+      saved === "pipeline" ||
+      saved === "tasks" ||
+      saved === "activity"
+    ) {
       return saved;
     }
   } catch {
-    // ignore storage errors
   }
   return "workers";
 }
@@ -81,7 +84,11 @@ function isEditableTarget(target: EventTarget | null): boolean {
   const tag = target.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
   if (target.isContentEditable) return true;
-  return Boolean(target.closest("[contenteditable='true'], [role='textbox'], [role='combobox']"));
+  return Boolean(
+    target.closest(
+      "[contenteditable='true'], [role='textbox'], [role='combobox']"
+    )
+  );
 }
 
 export const App: React.FC = () => {
@@ -97,6 +104,9 @@ export const App: React.FC = () => {
   const [loadPct, setLoadPct] = useState(20);
   const [nightMode, setNightMode] = useState<boolean>(loadInitialNightMode);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("overview");
+  const [isCompactViewport, setIsCompactViewport] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth <= 1024 : false
+  );
 
   const [drawerOpen, setDrawerOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 900 : true
@@ -125,6 +135,18 @@ export const App: React.FC = () => {
   }, [connectSocket]);
 
   useEffect(() => {
+    const mq =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(max-width: 1024px)")
+        : null;
+    if (!mq) return;
+    setIsCompactViewport(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setIsCompactViewport(e.matches);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+
+  useEffect(() => {
     return onModelsProgress(({ asked, done }) => {
       if (asked > 0) {
         setLoadPct(Math.min(100, Math.round((done / asked) * 100)));
@@ -144,10 +166,10 @@ export const App: React.FC = () => {
   }, [stageInert, hudInert]);
 
   useEffect(() => {
+    document.documentElement.dataset.theme = nightMode ? "dark" : "light";
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, String(nightMode));
     } catch {
-      // ignore storage errors
     }
   }, [nightMode]);
 
@@ -155,7 +177,6 @@ export const App: React.FC = () => {
     try {
       window.localStorage.setItem(DRAWER_TAB_STORAGE_KEY, drawerTab);
     } catch {
-      // ignore storage errors
     }
   }, [drawerTab]);
 
@@ -282,6 +303,17 @@ export const App: React.FC = () => {
     setPaletteOpen(false);
   }, []);
 
+  const skipHref = drawerOpen
+    ? "#office-panels"
+    : isCompactViewport
+      ? "#stage-main"
+      : "#office-events";
+  const skipLabel = drawerOpen
+    ? "Skip to office panels"
+    : isCompactViewport
+      ? "Skip to workspace stage"
+      : "Skip to recent events";
+
   return (
     <Theme theme={themes[defaultThemeSlug]} mode={nightMode ? "dark" : "light"}>
       <div
@@ -296,6 +328,7 @@ export const App: React.FC = () => {
         <main
           ref={stageMainRef}
           id="stage-main"
+          tabIndex={-1}
           aria-hidden={stageInert || undefined}
         >
           <OfficeCanvas
@@ -313,14 +346,16 @@ export const App: React.FC = () => {
         <div
           ref={hudRef}
           id="hud"
-          className={drawerOpen ? undefined : "no-side"}
+          className={[
+            drawerOpen ? "" : "no-side",
+            cameraPreset === "telescope" ? "hud-telescope-hidden" : "",
+          ]
+            .filter(Boolean)
+            .join(" ") || undefined}
           aria-hidden={hudInert || undefined}
         >
-          <a
-            href={drawerOpen ? "#office-panels" : "#office-events"}
-            className="skip-link"
-          >
-            {drawerOpen ? "Skip to office panels" : "Skip to recent events"}
+          <a href={skipHref} className="skip-link">
+            {skipLabel}
           </a>
 
           <TopBar
@@ -353,7 +388,6 @@ export const App: React.FC = () => {
 
           <PipelineDock
             onOpenBoard={handleOpenPipeline}
-            onOpenCommandPalette={handleOpenPalette}
             onInspectRole={openAgentInspector}
           />
 

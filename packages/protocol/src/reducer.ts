@@ -1,10 +1,12 @@
-import type { AgentEvent, AgentRoleId } from "./schemas.ts";
+import type { AgentEvent, AgentRoleId } from "./schemas/index.ts";
 import {
   ALL_ROLE_IDS,
   normalizeRoleModels,
   type AgentLiveState,
   type OfficeStateSnapshot,
 } from "./state.ts";
+
+const SMART_ZONE_MAX_PCT = 40;
 
 export function officeReducer(
   state: OfficeStateSnapshot,
@@ -161,15 +163,20 @@ export function officeReducer(
       };
     }
     case "ticket.upsert": {
+      const prevTicket = state.tickets[event.ticket.id];
+      const mergedTicket =
+        prevTicket && prevTicket.spentUsd > event.ticket.spentUsd
+          ? { ...event.ticket, spentUsd: prevTicket.spentUsd }
+          : event.ticket;
       const nextTickets = {
         ...state.tickets,
-        [event.ticket.id]: event.ticket,
+        [mergedTicket.id]: mergedTicket,
       };
       let nextAgents: Record<AgentRoleId, AgentLiveState> | undefined;
-      if (event.ticket.stage === "Done") {
+      if (mergedTicket.stage === "Done") {
         for (const id of ALL_ROLE_IDS) {
           const ag = state.agents[id];
-          if (ag.currentTicketId === event.ticket.id && ag.status === "handoff") {
+          if (ag.currentTicketId === mergedTicket.id && ag.status === "handoff") {
             if (!nextAgents) {
               nextAgents = { ...state.agents };
             }
@@ -177,7 +184,7 @@ export function officeReducer(
               ...ag,
               status: "done",
               targetZone: null,
-              detail: `Completed ${event.ticket.id} task row`,
+              detail: `Completed ${mergedTicket.id} task row`,
             };
           }
         }
@@ -212,6 +219,19 @@ export function officeReducer(
     }
     case "usage": {
       const prev = state.agents[event.agentId];
+      const ticket = event.ticketId ? state.tickets[event.ticketId] : undefined;
+      const nextTickets =
+        ticket && event.costUsd > 0
+          ? {
+              ...state.tickets,
+              [ticket.id]: {
+                ...ticket,
+                spentUsd: Number((ticket.spentUsd + event.costUsd).toFixed(6)),
+                updatedAt: event.ts,
+              },
+            }
+          : state.tickets;
+
       const existingPipeline = event.ticketId
         ? state.pipelines[event.ticketId]
         : undefined;
@@ -219,11 +239,7 @@ export function officeReducer(
       if (existingPipeline) {
         const nextIn = existingPipeline.tokensInput + event.inTok;
         const nextOut = existingPipeline.tokensOutput + event.outTok;
-        const estCached =
-          existingPipeline.profile === "full-cloud-agent"
-            ? Math.round(event.inTok * 0.72)
-            : 0;
-        const nextCached = existingPipeline.tokensCached + estCached;
+        const nextCached = existingPipeline.tokensCached + (event.cachedTok ?? 0);
         const totalTok = nextIn + nextOut;
         const contextCap =
           existingPipeline.profile === "local-model-lean" ? 32_000 : 128_000;
@@ -236,11 +252,18 @@ export function officeReducer(
         );
         const cacheHitPct =
           nextIn > 0
-            ? Math.min(99, Math.round((nextCached / nextIn) * 1000) / 10)
+            ? Math.min(100, Math.round((nextCached / nextIn) * 1000) / 10)
             : existingPipeline.cacheHitPct;
-        const ticket = event.ticketId ? state.tickets[event.ticketId] : undefined;
-        const nextSpent = (ticket?.spentUsd ?? 0) + event.costUsd;
-        const budgetBurnPct = Math.min(100, Math.round((nextSpent / 2.0) * 100));
+        const prevSpent = Math.max(
+          existingPipeline.spentUsd ?? 0,
+          ticket?.spentUsd ?? 0
+        );
+        const nextSpent = Number((prevSpent + event.costUsd).toFixed(6));
+        const budgetCap = existingPipeline.ticketBudgetUsd ?? 2.0;
+        const budgetBurnPct = Math.min(
+          100,
+          Math.round((nextSpent / budgetCap) * 100)
+        );
         nextPipelines = {
           ...state.pipelines,
           [existingPipeline.ticketId]: {
@@ -248,8 +271,9 @@ export function officeReducer(
             tokensInput: nextIn,
             tokensCached: nextCached,
             tokensOutput: nextOut,
+            spentUsd: nextSpent,
             contextUsagePct,
-            smartZoneOk: contextUsagePct <= 65,
+            smartZoneOk: contextUsagePct <= SMART_ZONE_MAX_PCT,
             cacheHitPct,
             budgetBurnPct,
             circuitBreakerTripped:
@@ -260,6 +284,7 @@ export function officeReducer(
       }
       return {
         ...state,
+        tickets: nextTickets,
         agents: {
           ...state.agents,
           [event.agentId]: {
@@ -395,6 +420,7 @@ export function officeReducer(
             ? event.ts
             : prevStage.endedAt,
       };
+      const nextContextPct = event.contextUsagePct ?? existing.contextUsagePct;
       return {
         ...state,
         pipelines: {
@@ -407,8 +433,12 @@ export function officeReducer(
               event.status === "failed"
                 ? event.stageId
                 : existing.currentStage,
-            contextUsagePct: event.contextUsagePct ?? existing.contextUsagePct,
-            smartZoneOk: event.smartZoneOk ?? existing.smartZoneOk,
+            contextUsagePct: nextContextPct,
+            smartZoneOk:
+              event.smartZoneOk ??
+              (event.contextUsagePct !== undefined
+                ? nextContextPct <= SMART_ZONE_MAX_PCT
+                : existing.smartZoneOk),
             cacheHitPct: event.cacheHitPct ?? existing.cacheHitPct,
             budgetBurnPct: event.budgetBurnPct ?? existing.budgetBurnPct,
             circuitBreakerTripped:
@@ -429,6 +459,16 @@ export function officeReducer(
       };
     }
     case "pipeline.lesson": {
+      const normalizedLesson = event.lesson.trim().toLowerCase();
+      const normalizedCategory = event.category.trim().toLowerCase();
+      const deduped = state.compoundLessons.filter(
+        (existing) =>
+          !(
+            existing.lesson.trim().toLowerCase() === normalizedLesson &&
+            existing.category.trim().toLowerCase() === normalizedCategory &&
+            (existing.ticketId ?? "") === (event.ticketId ?? "")
+          )
+      );
       const nextLessons = [
         {
           id: event.id,
@@ -438,7 +478,7 @@ export function officeReducer(
           lesson: event.lesson,
           ts: event.ts,
         },
-        ...state.compoundLessons,
+        ...deduped,
       ].slice(0, 40);
       const existingPipeline = event.ticketId
         ? state.pipelines[event.ticketId]

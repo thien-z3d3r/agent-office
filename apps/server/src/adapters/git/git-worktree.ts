@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { AgentRoleId } from "@agent-office/protocol";
@@ -16,6 +17,8 @@ const MAX_SUMMARY_FILES = 60;
 const MAX_SUMMARY_STATUS_LINES = 30;
 const MAX_PRELOAD_FILES = 3;
 const MAX_PRELOAD_FILE_BYTES = 4096;
+const MAX_UNTRACKED_DIFF_FILES = 15;
+const MAX_UNTRACKED_FILE_BYTES = 32_768;
 
 export function createScrubbedEnv(
   baseEnv: NodeJS.ProcessEnv = process.env
@@ -63,16 +66,83 @@ export function truncateDiffOutput(
   return truncated ? `${result}${DIFF_TRUNCATION_SUFFIX}` : result;
 }
 
+async function formatUntrackedFileDiff(
+  worktreePath: string,
+  relPath: string
+): Promise<string> {
+  const absPath = path.join(worktreePath, relPath);
+  try {
+    const stat = await fsp.lstat(absPath);
+    if (stat.isSymbolicLink()) {
+      return `diff --git a/${relPath} b/${relPath}\nnew file mode 120000\n--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1 @@\n+[skipped symlink]`;
+    }
+    if (!stat.isFile() || stat.size > MAX_UNTRACKED_FILE_BYTES) {
+      return `diff --git a/${relPath} b/${relPath}\nnew file mode 100644\n--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1 @@\n+[skipped: ${stat.size} bytes]`;
+    }
+    const raw = await fsp.readFile(absPath);
+    if (raw.includes(0)) {
+      return `diff --git a/${relPath} b/${relPath}\nnew file mode 100644\nBinary files /dev/null and b/${relPath} differ`;
+    }
+    const text = raw.toString("utf8");
+    const lines = text.split("\n");
+    if (lines.length > 0 && lines[lines.length - 1] === "") {
+      lines.pop();
+    }
+    const body = lines.map((line) => `+${line}`).join("\n");
+    return [
+      `diff --git a/${relPath} b/${relPath}`,
+      "new file mode 100644",
+      "--- /dev/null",
+      `+++ b/${relPath}`,
+      `@@ -0,0 +1,${lines.length} @@`,
+      body,
+    ].join("\n");
+  } catch {
+    return "";
+  }
+}
+
 export class GitWorktreeAdapter implements WorkspacePort {
   private readonly targetRepoPath: string;
   private readonly worktreesRootPath: string;
-  private readonly readyWorktrees = new Map<string, { worktreePath: string; branch: string }>();
-  private readonly inFlightWorktrees = new Map<string, Promise<{ worktreePath: string; branch: string }>>();
+  private readonly readyWorktrees = new Map<
+    string,
+    { worktreePath: string; branch: string }
+  >();
+  private readonly inFlightWorktrees = new Map<
+    string,
+    Promise<{ worktreePath: string; branch: string }>
+  >();
+  private verifiedTopLevel = false;
 
   constructor(targetRepoPath: string, worktreesRootPath: string) {
     this.targetRepoPath = path.resolve(targetRepoPath);
     this.worktreesRootPath = path.resolve(worktreesRootPath);
-    fs.mkdirSync(this.worktreesRootPath, { recursive: true });
+  }
+
+  private async verifyStandaloneTargetRepo(): Promise<void> {
+    if (this.verifiedTopLevel) return;
+    let topLevel = "";
+    try {
+      const { stdout } = await execFileAsync(
+        "git",
+        ["rev-parse", "--show-toplevel"],
+        { cwd: this.targetRepoPath }
+      );
+      topLevel = path.resolve(stdout.trim());
+    } catch {
+      throw new Error(
+        `Target repo "${this.targetRepoPath}" is not a valid git repository`
+      );
+    }
+    const resolvedTarget = fs.realpathSync(this.targetRepoPath);
+    const resolvedTop = fs.realpathSync(topLevel);
+    if (resolvedTop !== resolvedTarget) {
+      throw new Error(
+        `Refusing git worktree operation: targetRepo "${resolvedTarget}" is nested inside parent git repo "${resolvedTop}"`
+      );
+    }
+    this.verifiedTopLevel = true;
   }
 
   async ensureWorktree(
@@ -91,6 +161,8 @@ export class GitWorktreeAdapter implements WorkspacePort {
     }
 
     const creation = (async () => {
+      await this.verifyStandaloneTargetRepo();
+      await fsp.mkdir(this.worktreesRootPath, { recursive: true });
       const branch = `agent/${safeTicket}`;
       const worktreePath = path.join(
         this.worktreesRootPath,
@@ -145,7 +217,13 @@ export class GitWorktreeAdapter implements WorkspacePort {
     hintText?: string
   ): Promise<WorkspaceSummary> {
     if (!fs.existsSync(worktreePath)) {
-      return { files: [], statusShort: [], diffStat: "", scripts: {}, referencedFiles: [] };
+      return {
+        files: [],
+        statusShort: [],
+        diffStat: "",
+        scripts: {},
+        referencedFiles: [],
+      };
     }
 
     const [files, statusShort, diffStat] = await Promise.all([
@@ -180,39 +258,46 @@ export class GitWorktreeAdapter implements WorkspacePort {
 
     const scripts: Record<string, string> = {};
     const pkgPath = path.join(worktreePath, "package.json");
-    if (fs.existsSync(pkgPath)) {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
-          scripts?: Record<string, unknown>;
-        };
-        if (parsed.scripts && typeof parsed.scripts === "object") {
-          for (const [k, v] of Object.entries(parsed.scripts)) {
-            if (typeof v === "string") {
-              scripts[k] = v;
-            }
+    try {
+      const rawPkg = await fsp.readFile(pkgPath, "utf8");
+      const parsed = JSON.parse(rawPkg) as {
+        scripts?: Record<string, unknown>;
+      };
+      if (parsed.scripts && typeof parsed.scripts === "object") {
+        for (const [k, v] of Object.entries(parsed.scripts)) {
+          if (typeof v === "string") {
+            scripts[k] = v;
           }
         }
-      } catch {
-        // Ignore malformed package.json
       }
+    } catch {
+      // Missing or malformed package.json
     }
 
     const referencedFiles: Array<{ path: string; content: string }> = [];
     if (hintText && files.length > 0) {
-      for (const rel of files) {
-        if (referencedFiles.length >= MAX_PRELOAD_FILES) break;
-        if (!hintText.includes(rel)) continue;
-        const full = path.join(worktreePath, rel);
-        try {
-          const stat = fs.statSync(full);
-          if (!stat.isFile() || stat.size > MAX_PRELOAD_FILE_BYTES) continue;
-          referencedFiles.push({
-            path: rel,
-            content: fs.readFileSync(full, "utf8"),
-          });
-        } catch {
-          // Skip unreadable files.
-        }
+      const candidates = files
+        .filter((rel) => hintText.includes(rel))
+        .slice(0, MAX_PRELOAD_FILES);
+      const loaded = await Promise.all(
+        candidates.map(async (rel) => {
+          const full = path.join(worktreePath, rel);
+          try {
+            const stat = await fsp.stat(full);
+            if (!stat.isFile() || stat.size > MAX_PRELOAD_FILE_BYTES) {
+              return null;
+            }
+            return {
+              path: rel,
+              content: await fsp.readFile(full, "utf8"),
+            };
+          } catch {
+            return null;
+          }
+        })
+      );
+      for (const item of loaded) {
+        if (item) referencedFiles.push(item);
       }
     }
 
@@ -226,12 +311,39 @@ export class GitWorktreeAdapter implements WorkspacePort {
   ): Promise<string> {
     if (!fs.existsSync(worktreePath)) return "";
     try {
-      await execFileAsync("git", ["add", "-N", "."], { cwd: worktreePath });
-      const { stdout } = await execFileAsync("git", ["diff", "main"], {
-        cwd: worktreePath,
-        maxBuffer: GIT_DIFF_MAX_BUFFER_BYTES,
-      });
-      return truncateDiffOutput(stdout, maxBytes, maxLines);
+      // Read tracked diff and untracked files without mutating .git/index via `git add -N`.
+      const [trackedRes, untrackedRes] = await Promise.all([
+        execFileAsync("git", ["diff", "main"], {
+          cwd: worktreePath,
+          maxBuffer: GIT_DIFF_MAX_BUFFER_BYTES,
+        }).catch(() => ({ stdout: "" })),
+        execFileAsync("git", ["ls-files", "--others", "--exclude-standard"], {
+          cwd: worktreePath,
+          maxBuffer: GIT_DIFF_MAX_BUFFER_BYTES,
+        }).catch(() => ({ stdout: "" })),
+      ]);
+
+      const parts: string[] = [];
+      if (trackedRes.stdout.trim()) {
+        parts.push(trackedRes.stdout.trimEnd());
+      }
+
+      const untrackedFiles = untrackedRes.stdout
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .slice(0, MAX_UNTRACKED_DIFF_FILES);
+
+      if (untrackedFiles.length > 0) {
+        const untrackedDiffs = await Promise.all(
+          untrackedFiles.map((rel) => formatUntrackedFileDiff(worktreePath, rel))
+        );
+        for (const chunk of untrackedDiffs) {
+          if (chunk) parts.push(chunk);
+        }
+      }
+
+      return truncateDiffOutput(parts.join("\n"), maxBytes, maxLines);
     } catch {
       return "";
     }
@@ -241,6 +353,7 @@ export class GitWorktreeAdapter implements WorkspacePort {
     branch: string,
     commitMessage: string
   ): Promise<string> {
+    await this.verifyStandaloneTargetRepo();
     await execFileAsync("git", ["checkout", "main"], {
       cwd: this.targetRepoPath,
     });
@@ -277,13 +390,25 @@ export class GitWorktreeAdapter implements WorkspacePort {
         if (stderr.length < 32768) stderr += chunk.toString("utf8");
       });
 
-      child.on("close", (code) => {
+      let settled = false;
+      const finish = (exitCode: number) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         resolve({
-          exitCode: code ?? 1,
+          exitCode,
           stdout: stdout.trim(),
           stderr: stderr.trim(),
         });
+      };
+
+      child.on("error", (err) => {
+        stderr += `\n${err.message}`;
+        finish(1);
+      });
+
+      child.on("close", (code) => {
+        finish(code ?? 1);
       });
     });
   }

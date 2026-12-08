@@ -1,4 +1,8 @@
-import type { ProviderId, RuntimeKind } from "@agent-office/protocol";
+import {
+  PROVIDER_DEFAULT_MODELS,
+  type ProviderId,
+  type RuntimeKind,
+} from "@agent-office/protocol";
 
 export const MANAGED_SECRET_KEYS = [
   "ANTHROPIC_API_KEY",
@@ -18,6 +22,7 @@ export const SCRUBBED_SECRET_ENV_KEYS = [
   "MOONSHOT_API_KEY",
   "GOOGLE_API_KEY",
   "OFFICE_MASTER_KEY",
+  "OFFICE_ACCESS_TOKEN",
 ] as const;
 
 export interface ProviderMetadata {
@@ -36,7 +41,7 @@ export const PROVIDER_METADATA: Record<ProviderId, ProviderMetadata> = {
     supportedRuntimes: ["jcode", "scripted"],
     jcodeProvider: "antigravity",
     envKey: "GEMINI_API_KEY",
-    defaultModel: "gemini-2.5-pro",
+    defaultModel: PROVIDER_DEFAULT_MODELS.antigravity,
   },
   claude: {
     authMode: "api-key",
@@ -44,7 +49,7 @@ export const PROVIDER_METADATA: Record<ProviderId, ProviderMetadata> = {
     supportedRuntimes: ["ai-sdk", "jcode", "claude-agent-sdk", "scripted"],
     jcodeProvider: "anthropic-api",
     envKey: "ANTHROPIC_API_KEY",
-    defaultModel: "claude-sonnet-4-5-20250929",
+    defaultModel: PROVIDER_DEFAULT_MODELS.claude,
   },
   openai_oauth: {
     authMode: "jcode-oauth",
@@ -52,7 +57,7 @@ export const PROVIDER_METADATA: Record<ProviderId, ProviderMetadata> = {
     supportedRuntimes: ["jcode", "codex-sdk", "scripted"],
     jcodeProvider: "openai",
     envKey: "OPENAI_API_KEY",
-    defaultModel: "gpt-5.4",
+    defaultModel: PROVIDER_DEFAULT_MODELS.openai_oauth,
   },
   openai_api: {
     authMode: "api-key",
@@ -60,7 +65,7 @@ export const PROVIDER_METADATA: Record<ProviderId, ProviderMetadata> = {
     supportedRuntimes: ["ai-sdk", "jcode", "codex-sdk", "scripted"],
     jcodeProvider: "openai-api",
     envKey: "OPENAI_API_KEY",
-    defaultModel: "gpt-4.1",
+    defaultModel: PROVIDER_DEFAULT_MODELS.openai_api,
   },
   kimi_code: {
     authMode: "api-key",
@@ -68,7 +73,7 @@ export const PROVIDER_METADATA: Record<ProviderId, ProviderMetadata> = {
     supportedRuntimes: ["ai-sdk", "jcode", "scripted"],
     jcodeProvider: "kimi",
     envKey: "KIMI_API_KEY",
-    defaultModel: "kimi-for-coding",
+    defaultModel: PROVIDER_DEFAULT_MODELS.kimi_code,
   },
   gemini: {
     authMode: "api-key",
@@ -76,7 +81,7 @@ export const PROVIDER_METADATA: Record<ProviderId, ProviderMetadata> = {
     supportedRuntimes: ["ai-sdk", "jcode", "scripted"],
     jcodeProvider: "gemini-api",
     envKey: "GEMINI_API_KEY",
-    defaultModel: "gemini-2.5-flash",
+    defaultModel: PROVIDER_DEFAULT_MODELS.gemini,
   },
 };
 

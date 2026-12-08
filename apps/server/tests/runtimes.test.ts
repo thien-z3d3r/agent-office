@@ -1,0 +1,879 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type {
+  AgentEvent,
+  RoleConfig,
+  Ticket,
+} from "@agent-office/protocol";
+import { SQLiteOfficeStore } from "../src/adapters/sqlite/sqlite-store.ts";
+import {
+  createScrubbedEnv,
+  GitWorktreeAdapter,
+  truncateDiffOutput,
+} from "../src/adapters/git/git-worktree.ts";
+import {
+  buildScrubbedJcodeEnv,
+  clearJcodeAuthStatusCache,
+  defaultLineStreamFactory,
+  ensureSlimWorkerJcodeHome,
+  JcodeRuntimeAdapter,
+  parseJcodeNdjsonLineToEvents,
+  probeJcodeAuthStatus,
+} from "../src/adapters/runtimes/jcode/index.ts";
+import { AiSdkRuntimeAdapter } from "../src/adapters/runtimes/ai-sdk/index.ts";
+import { runFastWorktreeGrep } from "../src/adapters/runtimes/ai-sdk/worktree-grep.ts";
+import {
+  ClaudeAgentSdkRuntimeAdapter,
+  CodexSdkRuntimeAdapter,
+} from "../src/adapters/runtimes/sdk-harnesses.ts";
+import { getJcodeToolsFlagForRole } from "../src/domain/roles.ts";
+import type { WorkspacePort } from "../src/ports/index.ts";
+
+const rootDir = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../.."
+);
+
+const sampleTicket: Ticket = {
+  id: "T-77",
+  title: "Create hello.txt with 42",
+  description: "Write 42 into hello.txt",
+  size: "S",
+  stage: "InProgress",
+  assignee: "be",
+  authorRole: "be",
+  reviewRounds: 0,
+  qaBounces: 0,
+  spentUsd: 0,
+  comments: [],
+  createdAt: 1000,
+  updatedAt: 1000,
+};
+
+const beRole: RoleConfig = {
+  id: "be",
+  title: "Backend Engineer",
+  zone: "dev_pod_be",
+  tint: "#10b981",
+  accessory: "coffee_mug",
+  tools: ["read", "grep", "write", "apply_patch", "bash"],
+  allowCommands: ["git status"],
+};
+
+function createMemoryWorkspace(worktreePath: string): WorkspacePort {
+  return {
+    ensureWorktree: async (ticketId, roleId) => ({
+      worktreePath,
+      branch: `agent/${roleId}/${ticketId}`,
+    }),
+    getDiff: async () => "+export const ok = true;",
+    mergeBranchToMain: async () => "merged",
+    runShellCommand: async () => ({ exitCode: 0, stdout: "ok", stderr: "" }),
+  };
+}
+
+test("JcodeRuntimeAdapter passes -p antigravity and --tools flags and converts NDJSON stream to AgentEvents", async () => {
+  const store = new SQLiteOfficeStore(":memory:");
+  let capturedArgs: string[] = [];
+
+  const adapter = new JcodeRuntimeAdapter(
+    store,
+    "jcode",
+    async function* ({ cliArgs }) {
+      capturedArgs = cliArgs;
+      yield JSON.stringify({ type: "text_delta", delta: "Inspecting repo..." });
+      yield JSON.stringify({
+        type: "tool_start",
+        id: "call-1",
+        tool: "write",
+        summary: "hello.txt",
+      });
+      yield JSON.stringify({
+        type: "tool_end",
+        id: "call-1",
+        ok: true,
+        preview: "Wrote 42 to hello.txt",
+      });
+      yield JSON.stringify({
+        type: "usage",
+        input_tokens: 310,
+        output_tokens: 80,
+        cache_read_input_tokens: 200,
+        cost_usd: 0.002,
+      });
+    }
+  );
+
+  const events: AgentEvent[] = [];
+  for await (const ev of adapter.run({
+    runId: "r-jcode-1",
+    ticket: sampleTicket,
+    role: beRole,
+    provider: "antigravity",
+    runtime: "jcode",
+    prompt: "Create hello.txt containing 42",
+    worktreePath: "/tmp/wt-test",
+    signal: new AbortController().signal,
+    requestApproval: async () => true,
+  })) {
+    events.push(ev);
+  }
+
+  assert.ok(capturedArgs.includes("--ndjson"));
+  assert.ok(capturedArgs.includes("antigravity"));
+  assert.ok(capturedArgs.includes("--tools"));
+  assert.ok(events.some((e) => e.t === "agent.text"));
+  assert.ok(
+    events.some((e) => e.t === "agent.status" && e.status === "writing")
+  );
+  const usageEv = events.find((e) => e.t === "usage");
+  assert.ok(usageEv && usageEv.t === "usage");
+  assert.equal(usageEv.provider, "antigravity");
+  assert.equal(usageEv.cachedTok, 200);
+  assert.equal(events.at(-1)?.t, "agent.status");
+
+  const scrubbed = buildScrubbedJcodeEnv({
+    PATH: "/usr/bin",
+    ANTHROPIC_API_KEY: "secret",
+    OFFICE_MASTER_KEY: "master",
+    OFFICE_ACCESS_TOKEN: "token-123",
+  });
+  assert.equal(scrubbed["ANTHROPIC_API_KEY"], undefined);
+  assert.equal(scrubbed["OFFICE_MASTER_KEY"], undefined);
+  assert.equal(scrubbed["OFFICE_ACCESS_TOKEN"], undefined);
+
+  const authStatus = await probeJcodeAuthStatus();
+  assert.equal(typeof authStatus, "object");
+});
+
+test("AiSdkRuntimeAdapter executes ReAct tool loop, enforces command policy approvals, uses configured baseUrl, and fails cleanly on missing key", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "office-aisdk-"));
+  const store = new SQLiteOfficeStore(":memory:");
+  const workspace = new GitWorktreeAdapter(
+    path.join(rootDir, "sandbox-repo"),
+    tmpDir
+  );
+
+  try {
+    const adapterNoKey = new AiSdkRuntimeAdapter(store, workspace);
+    const errEvents: AgentEvent[] = [];
+    await assert.rejects(async () => {
+      for await (const ev of adapterNoKey.run({
+        runId: "r-nokey",
+        ticket: sampleTicket,
+        role: beRole,
+        provider: "kimi_code",
+        runtime: "ai-sdk",
+        prompt: "Test missing key",
+        worktreePath: tmpDir,
+        signal: new AbortController().signal,
+        requestApproval: async () => true,
+      })) {
+        errEvents.push(ev);
+      }
+    });
+    assert.ok(
+      errEvents.some((e) => e.t === "agent.status" && e.status === "error")
+    );
+
+    store.setSecret("KIMI_API_KEY", "sk-kimi-test-key");
+    let turnCount = 0;
+    let approvalAskedFor = "";
+    let seenBaseUrl: string | undefined;
+
+    const adapterWithMockModel = new AiSdkRuntimeAdapter(
+      store,
+      workspace,
+      async ({ provider, baseUrl }) => {
+        assert.equal(provider, "kimi_code");
+        seenBaseUrl = baseUrl;
+        turnCount++;
+        if (turnCount === 1) {
+          return {
+            text: "Writing hello.txt and checking node version",
+            toolCalls: [
+              {
+                id: "tc-write",
+                tool: "write",
+                args: { path: "hello.txt", content: "42" },
+              },
+              {
+                id: "tc-cmd",
+                tool: "run_command",
+                args: { command: "echo approved-check" },
+              },
+            ],
+            inTok: 120,
+            outTok: 60,
+            cachedTok: 40,
+            costUsd: 0.001,
+          };
+        }
+        return {
+          text: "All done!",
+          toolCalls: [],
+          inTok: 80,
+          outTok: 20,
+          costUsd: 0.0005,
+        };
+      },
+      10,
+      {
+        kimi_code: {
+          authMode: "api-key",
+          envKey: "KIMI_API_KEY",
+          baseUrl: "https://custom.kimi.local/v1",
+          jcodeProvider: "kimi",
+        },
+      }
+    );
+
+    const runEvents: AgentEvent[] = [];
+    for await (const ev of adapterWithMockModel.run({
+      runId: "r-kimi-1",
+      ticket: sampleTicket,
+      role: {
+        ...beRole,
+        tools: ["write", "run_command"],
+      },
+      provider: "kimi_code",
+      runtime: "ai-sdk",
+      prompt: "Create hello.txt with 42",
+      worktreePath: tmpDir,
+      signal: new AbortController().signal,
+      requestApproval: async (req) => {
+        approvalAskedFor = req.action;
+        return true;
+      },
+    })) {
+      runEvents.push(ev);
+    }
+
+    assert.equal(seenBaseUrl, "https://custom.kimi.local/v1");
+    assert.equal(fs.readFileSync(path.join(tmpDir, "hello.txt"), "utf8"), "42");
+    assert.equal(approvalAskedFor, "echo approved-check");
+    assert.ok(
+      runEvents.some((e) => e.t === "usage" && e.cachedTok === 40)
+    );
+    assert.ok(
+      runEvents.some((e) => e.t === "agent.status" && e.status === "done")
+    );
+  } finally {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("ClaudeAgentSdkRuntimeAdapter and CodexSdkRuntimeAdapter map recorded SDK streams and block denied PreToolUse commands", async () => {
+  const claudeAdapter = new ClaudeAgentSdkRuntimeAdapter(async function* () {
+    yield { type: "assistant", text: "Checking files via Claude Agent SDK" };
+    yield {
+      type: "tool_use",
+      callId: "c-bad",
+      toolName: "Bash",
+      input: { command: "rm -rf /" },
+    };
+    yield {
+      type: "tool_use",
+      callId: "c-ok",
+      toolName: "Read",
+      input: { path: "src/math.ts" },
+    };
+    yield {
+      type: "tool_result",
+      callId: "c-ok",
+      ok: true,
+      output: "export function add...",
+    };
+    yield {
+      type: "result",
+      subtype: "success",
+      inTok: 500,
+      outTok: 150,
+      total_cost_usd: 0.004,
+    };
+  });
+
+  const claudeEvents: AgentEvent[] = [];
+  for await (const ev of claudeAdapter.run({
+    runId: "r-cas",
+    ticket: sampleTicket,
+    role: beRole,
+    provider: "claude",
+    runtime: "claude-agent-sdk",
+    prompt: "Audit repo",
+    worktreePath: "/tmp/wt",
+    signal: new AbortController().signal,
+    requestApproval: async () => false,
+  })) {
+    claudeEvents.push(ev);
+  }
+
+  assert.ok(
+    claudeEvents.some(
+      (e) =>
+        e.t === "tool.end" &&
+        e.callId === "c-bad" &&
+        e.ok === false &&
+        e.preview?.includes("PreToolUse Blocked")
+    )
+  );
+  assert.ok(
+    claudeEvents.some((e) => e.t === "agent.status" && e.status === "done")
+  );
+
+  const codexAdapter = new CodexSdkRuntimeAdapter(async function* () {
+    yield {
+      type: "item.started",
+      item: {
+        id: "item-1",
+        type: "file_change",
+        summary: "Editing Component.tsx",
+      },
+    };
+    yield {
+      type: "item.completed",
+      item: {
+        id: "item-1",
+        type: "file_change",
+        text: "Updated Component.tsx",
+        ok: true,
+      },
+    };
+    yield {
+      type: "turn.completed",
+      turn: { status: "completed" },
+      usage: { input_tokens: 450, output_tokens: 200 },
+    };
+  });
+
+  const codexEvents: AgentEvent[] = [];
+  for await (const ev of codexAdapter.run({
+    runId: "r-cdx",
+    ticket: sampleTicket,
+    role: beRole,
+    provider: "openai_oauth",
+    runtime: "codex-sdk",
+    prompt: "Update UI",
+    worktreePath: "/tmp/wt",
+    signal: new AbortController().signal,
+    requestApproval: async () => true,
+  })) {
+    codexEvents.push(ev);
+  }
+  assert.ok(
+    codexEvents.some((e) => e.t === "agent.status" && e.status === "writing")
+  );
+  assert.ok(
+    codexEvents.some((e) => e.t === "usage" && e.provider === "openai_oauth")
+  );
+});
+
+test("JcodeRuntimeAdapter scrubs unrelated secrets and passes -m model; AiSdkRuntimeAdapter rejects OAuth providers", async () => {
+  const store = new SQLiteOfficeStore(":memory:");
+  store.setSecret("ANTHROPIC_API_KEY", "sk-ant-secret");
+  store.setSecret("KIMI_API_KEY", "sk-kimi-secret");
+  store.setSecret("OPENAI_API_KEY", "sk-openai-secret");
+
+  const prevGemini = process.env["GEMINI_API_KEY"];
+  const prevMaster = process.env["OFFICE_MASTER_KEY"];
+  const prevAccess = process.env["OFFICE_ACCESS_TOKEN"];
+  process.env["GEMINI_API_KEY"] = "leaked-env-gemini";
+  process.env["OFFICE_MASTER_KEY"] = "leaked-master";
+  process.env["OFFICE_ACCESS_TOKEN"] = "leaked-access";
+
+  try {
+    let capturedArgs: string[] = [];
+    let capturedEnv: NodeJS.ProcessEnv = {};
+
+    const adapter = new JcodeRuntimeAdapter(
+      store,
+      "jcode",
+      async function* ({ cliArgs, env }) {
+        capturedArgs = cliArgs;
+        capturedEnv = env;
+        yield JSON.stringify({ type: "text", delta: "ok" });
+      }
+    );
+
+    for await (const _ev of adapter.run({
+      runId: "r-oauth",
+      ticket: sampleTicket,
+      role: beRole,
+      provider: "antigravity",
+      runtime: "jcode",
+      model: "gemini-2.5-pro",
+      prompt: "Check OAuth isolation",
+      worktreePath: "/tmp/wt",
+      signal: new AbortController().signal,
+      requestApproval: async () => true,
+    })) {
+      void _ev;
+    }
+    assert.ok(capturedArgs.includes("-m"));
+    assert.ok(capturedArgs.includes("gemini-2.5-pro"));
+    assert.equal(capturedEnv["ANTHROPIC_API_KEY"], undefined);
+    assert.equal(capturedEnv["KIMI_API_KEY"], undefined);
+    assert.equal(capturedEnv["OPENAI_API_KEY"], undefined);
+    assert.equal(capturedEnv["GEMINI_API_KEY"], undefined);
+    assert.equal(capturedEnv["OFFICE_MASTER_KEY"], undefined);
+    assert.equal(capturedEnv["OFFICE_ACCESS_TOKEN"], undefined);
+
+    for await (const _ev of adapter.run({
+      runId: "r-kimi-jcode",
+      ticket: sampleTicket,
+      role: beRole,
+      provider: "kimi_code",
+      runtime: "jcode",
+      prompt: "Check single API key isolation",
+      worktreePath: "/tmp/wt",
+      signal: new AbortController().signal,
+      requestApproval: async () => true,
+    })) {
+      void _ev;
+    }
+    assert.equal(capturedEnv["KIMI_API_KEY"], "sk-kimi-secret");
+    assert.equal(capturedEnv["ANTHROPIC_API_KEY"], undefined);
+    assert.equal(capturedEnv["OPENAI_API_KEY"], undefined);
+    assert.equal(capturedEnv["GEMINI_API_KEY"], undefined);
+
+    const aiSdk = new AiSdkRuntimeAdapter(
+      store,
+      createMemoryWorkspace("/tmp/wt")
+    );
+    await assert.rejects(async () => {
+      for await (const _ev of aiSdk.run({
+        runId: "r-invalid-oauth",
+        ticket: sampleTicket,
+        role: beRole,
+        provider: "antigravity",
+        runtime: "ai-sdk",
+        prompt: "Should fail",
+        worktreePath: "/tmp/wt",
+        signal: new AbortController().signal,
+        requestApproval: async () => true,
+      })) {
+        void _ev;
+      }
+    }, /jcode OAuth/);
+  } finally {
+    if (prevGemini === undefined) delete process.env["GEMINI_API_KEY"];
+    else process.env["GEMINI_API_KEY"] = prevGemini;
+    if (prevMaster === undefined) delete process.env["OFFICE_MASTER_KEY"];
+    else process.env["OFFICE_MASTER_KEY"] = prevMaster;
+    if (prevAccess === undefined) delete process.env["OFFICE_ACCESS_TOKEN"];
+    else process.env["OFFICE_ACCESS_TOKEN"] = prevAccess;
+    store.close();
+  }
+});
+
+test("defaultLineStreamFactory drains >64 KiB stderr without pipe deadlock and probeJcodeAuthStatus caches results", async () => {
+  const lines: string[] = [];
+  const script = [
+    "process.stderr.write('e'.repeat(90000));",
+    "process.stdout.write(JSON.stringify({ type: 'text', delta: 'ok1' }) + '\\n');",
+    "process.stdout.write(JSON.stringify({ type: 'text', delta: 'ok2' }) + '\\n');",
+  ].join("");
+
+  for await (const line of defaultLineStreamFactory({
+    binary: process.execPath,
+    cliArgs: ["-e", script],
+    cwd: os.tmpdir(),
+    env: process.env,
+    signal: new AbortController().signal,
+  })) {
+    lines.push(line);
+  }
+  assert.equal(lines.length, 2);
+
+  clearJcodeAuthStatusCache();
+  const first = await probeJcodeAuthStatus();
+  const second = await probeJcodeAuthStatus();
+  assert.equal(first, second);
+});
+
+test("Task-completion performance: slim worker JCODE_HOME, role tool flags, NDJSON filtering, and fast post-done exit", async () => {
+  const beTools = getJcodeToolsFlagForRole("be", beRole).split(",");
+  assert.ok(beTools.includes("edit"));
+  assert.ok(beTools.includes("agentgrep"));
+  assert.ok(beTools.includes("batch"));
+  assert.ok(beTools.includes("write"));
+  assert.ok(beTools.includes("bash"));
+
+  const reviewerTools = getJcodeToolsFlagForRole("reviewer", {
+    ...beRole,
+    id: "reviewer",
+    tools: ["read", "grep", "git.diff", "git.log", "review.submit"],
+  }).split(",");
+  assert.ok(reviewerTools.includes("read"));
+  assert.ok(reviewerTools.includes("agentgrep"));
+  assert.ok(reviewerTools.includes("batch"));
+  assert.equal(reviewerTools.includes("write"), false);
+  assert.equal(reviewerTools.includes("edit"), false);
+  assert.equal(reviewerTools.includes("bash"), false);
+
+  const ctx = {
+    agentId: "be" as const,
+    runId: "r-perf-1",
+    ticketId: "T-PERF",
+    provider: "antigravity" as const,
+    zone: "dev_pod_be",
+  };
+  const streamState = { streamedText: false };
+  assert.deepEqual(
+    parseJcodeNdjsonLineToEvents(
+      JSON.stringify({
+        type: "tool_input",
+        delta: '{"file_path":"src/math.ts"}',
+      }),
+      ctx,
+      streamState
+    ),
+    []
+  );
+  assert.deepEqual(
+    parseJcodeNdjsonLineToEvents(
+      JSON.stringify({ type: "tokens", input: 1800, output: 12 }),
+      ctx,
+      streamState
+    ),
+    []
+  );
+  const deltaEvents = parseJcodeNdjsonLineToEvents(
+    JSON.stringify({ type: "text_delta", text: "Done." }),
+    ctx,
+    streamState
+  );
+  assert.equal(deltaEvents.length, 1);
+  assert.equal(deltaEvents[0]?.t, "agent.text");
+
+  const toolDoneEvents = parseJcodeNdjsonLineToEvents(
+    JSON.stringify({
+      type: "tool_done",
+      id: "call-42",
+      name: "edit",
+      error: null,
+      output: "Edited src/math.ts",
+    }),
+    ctx,
+    streamState
+  );
+  assert.equal(toolDoneEvents.length, 1);
+  assert.equal(toolDoneEvents[0]?.t, "tool.end");
+  if (toolDoneEvents[0]?.t === "tool.end") {
+    assert.equal(toolDoneEvents[0].ok, true);
+    assert.equal(toolDoneEvents[0].callId, "call-42");
+  }
+
+  const doneEvents = parseJcodeNdjsonLineToEvents(
+    JSON.stringify({
+      type: "done",
+      text: "Done.",
+      usage: { input_tokens: 1850, output_tokens: 45, cached_tokens: 1200 },
+    }),
+    ctx,
+    streamState
+  );
+  assert.equal(doneEvents.length, 1);
+  assert.equal(doneEvents[0]?.t, "usage");
+  if (doneEvents[0]?.t === "usage") {
+    assert.equal(doneEvents[0].inTok, 1850);
+    assert.equal(doneEvents[0].outTok, 45);
+    assert.equal(doneEvents[0].cachedTok, 1200);
+  }
+
+  const t0 = Date.now();
+  const lines: string[] = [];
+  for await (const line of defaultLineStreamFactory({
+    binary: process.execPath,
+    cliArgs: [
+      "-e",
+      'console.log(JSON.stringify({type:"done",text:"ok",usage:{input_tokens:10,output_tokens:2}})); setTimeout(() => {}, 5000);',
+    ],
+    cwd: process.cwd(),
+    env: process.env,
+    signal: new AbortController().signal,
+  })) {
+    lines.push(line);
+  }
+  const elapsed = Date.now() - t0;
+  assert.equal(lines.length, 1);
+  assert.ok(elapsed < 1500, `Expected fast exit after done, took ${elapsed}ms`);
+
+  const tmpHomeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ao-slim-home-"));
+  const fakeSrc = path.join(tmpHomeRoot, "src");
+  const fakeDst = path.join(tmpHomeRoot, "dst");
+  fs.mkdirSync(fakeSrc, { recursive: true });
+  fs.writeFileSync(
+    path.join(fakeSrc, "antigravity_oauth.json"),
+    '{"token":"secret"}'
+  );
+  fs.writeFileSync(
+    path.join(fakeSrc, "mcp.json"),
+    '{"mcpServers":{"slow":{}}}'
+  );
+  fs.writeFileSync(path.join(fakeSrc, "prompt-overlay.md"), "HUGE OVERLAY");
+  try {
+    const slimDir = ensureSlimWorkerJcodeHome(fakeSrc, fakeDst);
+    assert.equal(slimDir, fakeDst);
+    assert.ok(
+      fs.lstatSync(path.join(fakeDst, "antigravity_oauth.json")).isSymbolicLink()
+    );
+    assert.equal(
+      fs.readFileSync(path.join(fakeDst, "mcp.json"), "utf8").trim(),
+      '{"mcpServers":{}}'
+    );
+    assert.equal(fs.existsSync(path.join(fakeDst, "prompt-overlay.md")), false);
+    assert.ok(
+      fs
+        .readFileSync(path.join(fakeDst, "config.toml"), "utf8")
+        .includes("prevent_sleep_while_streaming = false")
+    );
+  } finally {
+    fs.rmSync(tmpHomeRoot, { recursive: true, force: true });
+  }
+});
+
+test("GitWorktreeAdapter shares worktree, enforces standalone git repo guard, avoids index mutation in getDiff, and caps oversized diffs", async () => {
+  const scrubbed = createScrubbedEnv({
+    PATH: "/usr/bin",
+    ANTHROPIC_API_KEY: "sk-ant-secret",
+    OPENAI_API_KEY: "sk-proj-secret",
+    KIMI_API_KEY: "sk-kimi-secret",
+    GEMINI_API_KEY: "AIza-secret",
+    OFFICE_MASTER_KEY: "master-secret",
+    OFFICE_ACCESS_TOKEN: "token-secret",
+  });
+  assert.equal(scrubbed["ANTHROPIC_API_KEY"], undefined);
+  assert.equal(scrubbed["OFFICE_ACCESS_TOKEN"], undefined);
+
+  const manyLines = Array.from({ length: 400 }, (_, i) => `+line ${i}`).join(
+    "\n"
+  );
+  const cappedLines = truncateDiffOutput(manyLines);
+  assert.ok(cappedLines.endsWith("\n... [diff truncated]"));
+  assert.ok(cappedLines.split("\n").length <= 302);
+
+  const wideLine = "a".repeat(20_000);
+  const cappedBytes = truncateDiffOutput(wideLine, 16_384, 300);
+  assert.ok(cappedBytes.endsWith("\n... [diff truncated]"));
+  assert.ok(Buffer.byteLength(cappedBytes, "utf8") <= 16_384);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ao-shared-wt-"));
+  const repoDir = path.join(tmpRoot, "repo");
+  const nestedDir = path.join(repoDir, "nested-seed");
+  const wtDir = path.join(tmpRoot, "wt");
+  fs.mkdirSync(path.join(repoDir, "src"), { recursive: true });
+  fs.mkdirSync(nestedDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(repoDir, "src/math.ts"),
+    "export const add = (a: number, b: number) => a + b;\n"
+  );
+  fs.writeFileSync(
+    path.join(repoDir, "package.json"),
+    JSON.stringify({ name: "demo", scripts: { test: "node --test" } })
+  );
+  execFileSync("git", ["init", "-b", "main"], {
+    cwd: repoDir,
+    stdio: "ignore",
+  });
+  execFileSync("git", ["config", "user.email", "test@local"], { cwd: repoDir });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
+  execFileSync("git", ["add", "."], { cwd: repoDir });
+  execFileSync("git", ["commit", "-m", "init"], {
+    cwd: repoDir,
+    stdio: "ignore",
+  });
+
+  try {
+    // Safety guard refuses nested subdirectory inside parent git repo.
+    const nestedGuard = new GitWorktreeAdapter(nestedDir, wtDir);
+    await assert.rejects(
+      () => nestedGuard.ensureWorktree("T-BAD", "be"),
+      /nested inside parent git repo/
+    );
+
+    const adapter = new GitWorktreeAdapter(repoDir, wtDir);
+    const pmWt = await adapter.ensureWorktree("T-42", "pm");
+    const beWt = await adapter.ensureWorktree("T-42", "be");
+    const qaWt = await adapter.ensureWorktree("T-42", "qa");
+    assert.equal(pmWt.worktreePath, beWt.worktreePath);
+    assert.equal(beWt.worktreePath, qaWt.worktreePath);
+    assert.equal(beWt.branch, "agent/T-42");
+
+    fs.appendFileSync(
+      path.join(beWt.worktreePath, "src/math.ts"),
+      "export const sub = (a: number, b: number) => a - b;\n"
+    );
+    fs.writeFileSync(
+      path.join(beWt.worktreePath, "src/new-helper.ts"),
+      "export const mul = (a: number, b: number) => a * b;\n"
+    );
+
+    const diff = await adapter.getDiff(beWt.worktreePath);
+    assert.ok(diff.includes("export const sub"));
+    assert.ok(diff.includes("src/new-helper.ts"));
+    assert.ok(diff.includes("export const mul"));
+
+    // Verify untracked file stayed untracked (??) and was NOT staged via git add -N.
+    const statusAfterDiff = execFileSync("git", ["status", "--short"], {
+      cwd: beWt.worktreePath,
+      encoding: "utf8",
+    });
+    assert.ok(statusAfterDiff.includes("?? src/new-helper.ts"));
+
+    const summary = await adapter.getWorkspaceSummary(
+      qaWt.worktreePath,
+      "Update src/math.ts to add sub"
+    );
+    assert.ok(summary.files.includes("src/math.ts"));
+    assert.equal(summary.scripts["test"], "node --test");
+    assert.ok(summary.statusShort.some((line) => line.includes("src/math.ts")));
+    assert.equal(summary.referencedFiles?.length, 1);
+    assert.equal(summary.referencedFiles?.[0]?.path, "src/math.ts");
+    assert.ok(summary.referencedFiles?.[0]?.content.includes("sub"));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("AiSdkRuntimeAdapter supports surgical edit, async grep, and parallel read/grep batching within worktree", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ao-aisdk-edit-"));
+  fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(tmpDir, "src/calc.ts"),
+    "export function add(a: number, b: number) {\n  return a + b;\n}\n"
+  );
+  fs.writeFileSync(path.join(tmpDir, "src/const.ts"), "export const PI = 3.14;\n");
+  const store = new SQLiteOfficeStore(":memory:");
+  store.setSecret("KIMI_API_KEY", "sk-kimi-edit");
+  const workspace = createMemoryWorkspace(tmpDir);
+
+  let turn = 0;
+  const adapter = new AiSdkRuntimeAdapter(
+    store,
+    workspace,
+    async ({ messages }) => {
+      turn++;
+      if (turn === 1) {
+        return {
+          text: "Searching, reading, and editing src/calc.ts",
+          toolCalls: [
+            { id: "c-grep", tool: "grep", args: { query: "return a + b" } },
+            { id: "c-read", tool: "read", args: { path: "src/const.ts" } },
+            {
+              id: "c-edit",
+              tool: "edit",
+              args: {
+                path: "src/calc.ts",
+                old_string: "return a + b;\n}",
+                new_string:
+                  "return a + b;\n}\nexport function mul(a: number, b: number) { return a * b; }",
+              },
+            },
+          ],
+          inTok: 100,
+          outTok: 50,
+          costUsd: 0.001,
+        };
+      }
+      const lastObs = messages.at(-1)?.content ?? "";
+      assert.ok(lastObs.includes("src/calc.ts:2"));
+      assert.ok(lastObs.includes("export const PI = 3.14;"));
+      assert.ok(lastObs.includes("Edited src/calc.ts successfully."));
+      return {
+        text: "Done",
+        toolCalls: [],
+        inTok: 80,
+        outTok: 10,
+        costUsd: 0.0005,
+      };
+    }
+  );
+
+  try {
+    for await (const _ev of adapter.run({
+      runId: "r-edit-1",
+      ticket: sampleTicket,
+      role: beRole,
+      provider: "kimi_code",
+      runtime: "ai-sdk",
+      prompt: "Add mul to src/calc.ts",
+      worktreePath: tmpDir,
+      signal: new AbortController().signal,
+      requestApproval: async () => true,
+    })) {
+      void _ev;
+    }
+    const updated = fs.readFileSync(path.join(tmpDir, "src/calc.ts"), "utf8");
+    assert.ok(updated.includes("export function mul"));
+  } finally {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runFastWorktreeGrep searches a single target file path and rejects path escapes", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ao-grep-file-"));
+  fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(tmpDir, "src/target.ts"),
+    "export const ALPHA = 1;\nexport const NEEDLE = 'found-me';\n"
+  );
+  try {
+    const res = await runFastWorktreeGrep(tmpDir, "NEEDLE", "src/target.ts");
+    assert.ok(res.includes("src/target.ts:2: export const NEEDLE = 'found-me';"));
+
+    const escaped = await runFastWorktreeGrep(tmpDir, "root", "../../etc/passwd");
+    assert.match(escaped, /Escaped worktree/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("GitWorktreeAdapter defers worktreesDir creation until ensureWorktree and skips untracked symlinks in getDiff", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ao-git-symlink-"));
+  const repoDir = path.join(tmpRoot, "repo");
+  const worktreesDir = path.join(tmpRoot, "nested-worktrees");
+  const outsideFile = path.join(tmpRoot, "outside-secret.txt");
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.writeFileSync(outsideFile, "TOP_SECRET_OUTSIDE_CONTENT\n", "utf8");
+
+  execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
+  fs.writeFileSync(path.join(repoDir, "README.md"), "hello\n", "utf8");
+  execFileSync("git", ["add", "README.md"], { cwd: repoDir });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir });
+
+  try {
+    const adapter = new GitWorktreeAdapter(repoDir, worktreesDir);
+    assert.equal(
+      fs.existsSync(worktreesDir),
+      false,
+      "Constructor must not eagerly create empty worktrees directory"
+    );
+
+    const { worktreePath } = await adapter.ensureWorktree("T-SYM", "be");
+    assert.equal(fs.existsSync(worktreesDir), true);
+
+    fs.symlinkSync(outsideFile, path.join(worktreePath, "leak-link.txt"));
+    fs.writeFileSync(path.join(worktreePath, "normal.txt"), "safe-file\n", "utf8");
+
+    const diff = await adapter.getDiff(worktreePath);
+    assert.equal(
+      diff.includes("TOP_SECRET_OUTSIDE_CONTENT"),
+      false,
+      "getDiff must never dereference untracked symlinks outside worktree"
+    );
+    assert.ok(diff.includes("safe-file"));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+

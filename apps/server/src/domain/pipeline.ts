@@ -1,118 +1,18 @@
-import type {
-  AgentRoleId,
-  AutonomyLevel,
-  PipelineProfile,
-  PipelineRunState,
-  PipelineStageId,
-  PipelineStageSnapshot,
-  PipelineZone,
-  QaVerdict,
-  RiskTier,
-  Ticket,
+import {
+  FULL_AI_PIPELINE_STAGES,
+  type AgentRoleId,
+  type AutonomyLevel,
+  type PipelineProfile,
+  type PipelineRunState,
+  type PipelineStageDefinition,
+  type PipelineStageId,
+  type PipelineStageSnapshot,
+  type QaVerdict,
+  type RiskTier,
+  type Ticket,
 } from "@agent-office/protocol";
 
-export interface PipelineStageDefinition {
-  id: PipelineStageId;
-  zone: PipelineZone;
-  label: string;
-  shortLabel: string;
-  defaultRole: AgentRoleId;
-  ficBoundary?: boolean;
-  artifactForTicket: (ticket: Ticket) => string;
-}
-
-export const FULL_AI_PIPELINE_STAGES: readonly PipelineStageDefinition[] = [
-  {
-    id: "S0",
-    zone: "intake",
-    label: "Stage 0: Governance & Pre-Flight",
-    shortLabel: "Pre-Flight",
-    defaultRole: "em",
-    artifactForTicket: (t) => `preflight/${t.id}.json`,
-  },
-  {
-    id: "S1",
-    zone: "intake",
-    label: "Stage 1: Idea Honing & spec.md",
-    shortLabel: "Spec Contract",
-    defaultRole: "pm",
-    artifactForTicket: (t) => `docs/specs/${t.id}.md`,
-  },
-  {
-    id: "S2",
-    zone: "intake",
-    label: "Stage 2: JIT Research -> research.md",
-    shortLabel: "JIT Research",
-    defaultRole: "tl",
-    artifactForTicket: (t) => `docs/research/${t.id}.md`,
-  },
-  {
-    id: "S3",
-    zone: "finops",
-    label: "Stage 3: Dynamic Skill & Lazy MCP",
-    shortLabel: "Skill Route",
-    defaultRole: "tl",
-    artifactForTicket: () => `jcode-kit route --top-k 3`,
-  },
-  {
-    id: "S4",
-    zone: "finops",
-    label: "Stage 4: FinOps & FIC Boundary 1",
-    shortLabel: "FinOps / FIC",
-    defaultRole: "em",
-    ficBoundary: true,
-    artifactForTicket: (t) => `fic/${t.id}-boundary-1.md`,
-  },
-  {
-    id: "S5",
-    zone: "execution",
-    label: "Stage 5: Vertical-Slice plan.md",
-    shortLabel: "Slice Plan",
-    defaultRole: "tl",
-    artifactForTicket: (t) => `docs/adr/${t.id}.md`,
-  },
-  {
-    id: "S6",
-    zone: "execution",
-    label: "Stage 6: TDD Execute & Self-Heal",
-    shortLabel: "TDD Execute",
-    defaultRole: "be",
-    artifactForTicket: (t) => `.worktrees/ticket-${t.id}`,
-  },
-  {
-    id: "S7",
-    zone: "execution",
-    label: "Stage 7: Build, Sandbox & Staged Deploy",
-    shortLabel: "Build & Probe",
-    defaultRole: "devops",
-    artifactForTicket: (t) => `git merge agent/${t.id} -> main`,
-  },
-  {
-    id: "S8A",
-    zone: "verification",
-    label: "Stage 8A: Automated QC (Deterministic)",
-    shortLabel: "Auto QC",
-    defaultRole: "reviewer",
-    artifactForTicket: (t) => `git diff main...agent/${t.id}`,
-  },
-  {
-    id: "S8B",
-    zone: "verification",
-    label: "Stage 8B: Fresh-Context Evaluator QA",
-    shortLabel: "Fresh QA",
-    defaultRole: "qa",
-    ficBoundary: true,
-    artifactForTicket: (t) => `qa/${t.id}-traceability.md`,
-  },
-  {
-    id: "S9",
-    zone: "verification",
-    label: "Stage 9: Executive Summary & Compound",
-    shortLabel: "Compound",
-    defaultRole: "em",
-    artifactForTicket: () => `Compound Lessons.md`,
-  },
-];
+export { FULL_AI_PIPELINE_STAGES, type PipelineStageDefinition };
 
 export interface LethalTrifectaAssessment {
   clear: boolean;
@@ -155,7 +55,8 @@ export function assessLethalTrifecta(
   return {
     clear: true,
     legs,
-    notes: "Lethal Trifecta clear: isolated local worktree with allowlisted commands.",
+    notes:
+      "Lethal Trifecta clear: isolated local worktree with allowlisted commands.",
   };
 }
 
@@ -223,6 +124,7 @@ export function buildInitialPipelineState(
     obsidianRunId?: string;
     obsidianRunPath?: string;
     gitCheckpoint?: string;
+    ticketBudgetUsd?: number;
     now?: number;
   }
 ): PipelineRunState {
@@ -244,7 +146,8 @@ export function buildInitialPipelineState(
 
   const stages = {} as Record<PipelineStageId, PipelineStageSnapshot>;
   for (const def of FULL_AI_PIPELINE_STAGES) {
-    const role: AgentRoleId = def.id === "S6" ? ticket.authorRole : def.defaultRole;
+    const role: AgentRoleId =
+      def.id === "S6" ? ticket.authorRole : def.defaultRole;
     stages[def.id] = {
       id: def.id,
       zone: def.zone,
@@ -268,12 +171,14 @@ export function buildInitialPipelineState(
     lethalTrifectaClear: trifecta.clear,
     lethalTrifectaNotes: trifecta.notes,
     currentStage: "S0",
-    contextUsagePct: 8,
+    contextUsagePct: 0,
     smartZoneOk: true,
-    cacheHitPct: profile === "full-cloud-agent" ? 72 : 0,
+    cacheHitPct: 0,
     tokensInput: 0,
     tokensCached: 0,
     tokensOutput: 0,
+    spentUsd: ticket.spentUsd ?? 0,
+    ticketBudgetUsd: options?.ticketBudgetUsd,
     budgetBurnPct: 0,
     circuitBreakerTripped: false,
     retries: 0,
@@ -285,12 +190,37 @@ export function buildInitialPipelineState(
 }
 
 export function inferQaVerdict(output: string): QaVerdict {
-  if (/\bCRITICAL_FAIL\b/i.test(output)) return "CRITICAL_FAIL";
-  if (/\bMINOR_FAIL\b/i.test(output)) return "MINOR_FAIL";
-  if (/\b(FAIL|FAILED|REGRESSION)\b/i.test(output) && !/\bPASS\b/i.test(output)) {
+  const explicitMatches = Array.from(
+    output.matchAll(/\b(CRITICAL_FAIL|MINOR_FAIL|PASS)\b/gi)
+  );
+  if (explicitMatches.length > 0) {
+    const last = explicitMatches[explicitMatches.length - 1]![1]!.toUpperCase();
+    if (last === "CRITICAL_FAIL") return "CRITICAL_FAIL";
+    if (last === "MINOR_FAIL") return "MINOR_FAIL";
+    return "PASS";
+  }
+  if (/\b(FAIL|FAILED|REGRESSION)\b/i.test(output)) {
     return "MINOR_FAIL";
   }
   return "PASS";
+}
+
+export function inferReviewVerdict(
+  output: string
+): "APPROVED" | "CHANGES_REQUESTED" {
+  const explicitMatches = Array.from(
+    output.matchAll(
+      /\b(CHANGES_REQUESTED|REQUEST_CHANGES|NEEDS_CHANGES|BLOCKED|APPROVED|LGTM)\b/gi
+    )
+  );
+  if (explicitMatches.length > 0) {
+    const last = explicitMatches[explicitMatches.length - 1]![1]!.toUpperCase();
+    if (last === "APPROVED" || last === "LGTM") {
+      return "APPROVED";
+    }
+    return "CHANGES_REQUESTED";
+  }
+  return "APPROVED";
 }
 
 export function buildPipelineExecutiveSummary(args: {
@@ -299,8 +229,7 @@ export function buildPipelineExecutiveSummary(args: {
   stageOutputs: Partial<Record<AgentRoleId, string>>;
 }): string {
   const { ticket, pipeline } = args;
-  const totalTok =
-    pipeline.tokensInput + pipeline.tokensOutput;
+  const totalTok = pipeline.tokensInput + pipeline.tokensOutput;
   const lines = [
     `## Stage 9 Executive Summary (${ticket.id})`,
     `- **Ticket:** ${ticket.title} (Size \`${ticket.size}\`, Risk \`${pipeline.riskTier}/${pipeline.autonomyLevel}\`)`,

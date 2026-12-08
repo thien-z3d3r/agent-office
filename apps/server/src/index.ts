@@ -1,49 +1,55 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import YAML from "yaml";
-import {
-  OfficeConfigSchema,
-  type OfficeConfig,
-  type RuntimeKind,
-} from "@agent-office/protocol";
+import type { RuntimeKind } from "@agent-office/protocol";
 import { OfficeOrchestrator } from "./application/orchestrator.ts";
+import {
+  bootstrapIsolatedSandboxRepo,
+  loadOfficeConfig,
+  REPO_ROOT_DIR,
+  resolveJcodeBinary,
+  resolveOrCreateMasterKey,
+} from "./config/load-config.ts";
 import type { AgentRuntimePort } from "./ports/index.ts";
 import { SQLiteOfficeStore } from "./adapters/sqlite/sqlite-store.ts";
 import { GitWorktreeAdapter } from "./adapters/git/git-worktree.ts";
 import { ObsidianVaultPipelineAdapter } from "./adapters/obsidian/obsidian-vault-adapter.ts";
 import { ScriptedRuntimeAdapter } from "./adapters/runtimes/scripted-runtime.ts";
-import { JcodeRuntimeAdapter } from "./adapters/runtimes/jcode-runtime.ts";
-import { AiSdkRuntimeAdapter } from "./adapters/runtimes/ai-sdk-runtime.ts";
+import { JcodeRuntimeAdapter } from "./adapters/runtimes/jcode/index.ts";
+import { AiSdkRuntimeAdapter } from "./adapters/runtimes/ai-sdk/index.ts";
 import { startOfficeHttpServer } from "./adapters/http/server.ts";
 
-const rootDir = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../.."
-);
-
-export function loadOfficeConfig(
-  configPath: string = path.join(rootDir, "office.config.yaml")
-): OfficeConfig {
-  const raw = fs.readFileSync(configPath, "utf8");
-  return OfficeConfigSchema.parse(YAML.parse(raw));
-}
+export { loadOfficeConfig };
 
 export function createOfficeSystem(options?: {
   dbPath?: string;
   configPath?: string;
   stepDelayMs?: number;
   obsidianWorkflowDir?: string | null;
+  targetRepoDir?: string;
+  worktreesDir?: string;
 }) {
   const config = loadOfficeConfig(options?.configPath);
-  const dbPath =
-    options?.dbPath ?? path.join(rootDir, ".office-data", "office.sqlite3");
+  const dataDir = path.join(REPO_ROOT_DIR, ".office-data");
+  const dbPath = options?.dbPath ?? path.join(dataDir, "office.sqlite3");
   if (dbPath !== ":memory:") {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   }
-  const store = new SQLiteOfficeStore(dbPath);
-  const targetRepo = path.resolve(rootDir, config.office.targetRepo);
-  const worktreesDir = path.resolve(rootDir, config.office.worktreesDir);
+  const masterKey = resolveOrCreateMasterKey(dbPath);
+  const store = new SQLiteOfficeStore(dbPath, masterKey);
+
+  const seedTargetRepo = path.resolve(
+    REPO_ROOT_DIR,
+    options?.targetRepoDir ?? config.office.targetRepo
+  );
+  const targetRepo = bootstrapIsolatedSandboxRepo(
+    seedTargetRepo,
+    path.join(dataDir, "sandbox-repo")
+  );
+  const worktreesDir = path.resolve(
+    REPO_ROOT_DIR,
+    options?.worktreesDir ?? config.office.worktreesDir
+  );
   const workspace = new GitWorktreeAdapter(targetRepo, worktreesDir);
   const obsidian = new ObsidianVaultPipelineAdapter(
     options?.obsidianWorkflowDir !== undefined
@@ -51,10 +57,33 @@ export function createOfficeSystem(options?: {
       : config.obsidian?.workflowDir
   );
 
+  const configuredJcodeBin =
+    config.providers.antigravity?.binary ?? config.providers.openai_oauth?.binary;
+
   const runtimes = new Map<RuntimeKind, AgentRuntimePort>();
-  runtimes.set("scripted", new ScriptedRuntimeAdapter(options?.stepDelayMs ?? 120));
-  runtimes.set("jcode", new JcodeRuntimeAdapter(store));
-  runtimes.set("ai-sdk", new AiSdkRuntimeAdapter(store, workspace));
+  runtimes.set(
+    "scripted",
+    new ScriptedRuntimeAdapter(options?.stepDelayMs ?? 120)
+  );
+  runtimes.set(
+    "jcode",
+    new JcodeRuntimeAdapter(
+      store,
+      resolveJcodeBinary(configuredJcodeBin),
+      undefined,
+      config.providers
+    )
+  );
+  runtimes.set(
+    "ai-sdk",
+    new AiSdkRuntimeAdapter(
+      store,
+      workspace,
+      undefined,
+      config.limits.maxTurnsPerStage,
+      config.providers
+    )
+  );
 
   const orchestrator = new OfficeOrchestrator({
     config,
@@ -81,8 +110,8 @@ const isMain =
 
 if (isMain) {
   const sys = createOfficeSystem();
-  const staticDir = path.join(rootDir, "apps/web/dist");
-  const fixturesDir = path.join(rootDir, "apps/server/fixtures");
+  const staticDir = path.join(REPO_ROOT_DIR, "apps/web/dist");
+  const fixturesDir = path.join(REPO_ROOT_DIR, "apps/server/fixtures");
   const port = Number(process.env["PORT"] ?? sys.config.office.port);
   const host = process.env["HOST"] ?? sys.config.office.host;
 
@@ -98,5 +127,19 @@ if (isMain) {
     console.log(
       `Agent Office server running at http://${host}:${handle.port}`
     );
+
+    let shuttingDown = false;
+    const shutdown = async (signalName: string) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      console.log(`Received ${signalName}; shutting down Agent Office...`);
+      sys.orchestrator.shutdown();
+      await handle.close();
+      sys.store.checkpointAndClose();
+      process.exit(0);
+    };
+
+    process.once("SIGINT", () => void shutdown("SIGINT"));
+    process.once("SIGTERM", () => void shutdown("SIGTERM"));
   });
 }

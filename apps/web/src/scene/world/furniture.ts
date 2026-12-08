@@ -46,6 +46,17 @@ const SIGN_CORD_H = WALL_HEIGHT - SIGN_RIDGE_Y;
 const SIGN_CORD_GEO = new THREE.CylinderGeometry(0.006, 0.006, SIGN_CORD_H, 5);
 const MONITOR_NECK_GEO = new THREE.CylinderGeometry(0.028, 0.032, 0.24, 8);
 
+for (const geo of [
+  CHAIR_STEM_GEO,
+  CHAIR_CASTER_GEO,
+  DESK_LEG_GEO,
+  DESK_MODESTY_GEO,
+  SIGN_CORD_GEO,
+  MONITOR_NECK_GEO,
+]) {
+  geo.userData.shared = true;
+}
+
 const parentDummy = new THREE.Object3D();
 const childDummy = new THREE.Object3D();
 const worldMatScratch = new THREE.Matrix4();
@@ -515,6 +526,8 @@ export function buildRoleWorkstations(
       laptopAnchor,
       seatAnchor,
       meetingSeatAnchor,
+      seatWorldPos: new THREE.Vector3(),
+      meetingSeatWorldPos: new THREE.Vector3(),
     });
   });
 

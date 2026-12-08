@@ -18,3 +18,7 @@ Agent_Office_Presentation.pptx
 .env
 .env.*
 .DS_Store
+graphify-out/
+output/
+.~lock.*
+tmp/

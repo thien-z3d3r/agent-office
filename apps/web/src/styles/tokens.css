@@ -1,0 +1,69 @@
+@layer app-hud {
+  :root {
+    --hud-topbar-height: 48px;
+    --hud-drawer-width: 360px;
+    --hud-inset: 12px;
+    --hud-transition: 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  [data-astryx-theme="agent-office"] {
+    --hud-surface-bg: color-mix(in srgb, var(--color-background-surface) 97%, transparent);
+    --hud-border: 1px solid var(--color-border);
+    --hud-control-border: 1px solid var(--color-border-emphasized);
+    --studio-shadow: 0 1px 2px rgba(9, 9, 11, 0.06), 0 8px 24px -8px rgba(9, 9, 11, 0.14);
+    --color-track: #85858f;
+  }
+
+  html[data-theme="dark"] [data-astryx-theme="agent-office"],
+  [data-theme="night"] {
+    --hud-surface-bg: color-mix(in srgb, var(--color-background-surface) 97%, transparent);
+    --hud-border: 1px solid var(--color-border);
+    --hud-control-border: 1px solid var(--color-border-emphasized);
+    --studio-shadow: 0 1px 2px rgba(0, 0, 0, 0.36), 0 10px 28px -8px rgba(0, 0, 0, 0.56);
+    --color-track: #7c7c87;
+  }
+
+  @keyframes pipelineSignal {
+    from {
+      stroke-dashoffset: 840;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+
+  /* Interactive pointer hygiene (Antislop R-39) */
+  button:not(:disabled):not([aria-disabled="true"]),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"]:not([aria-disabled="true"]),
+  [role="switch"]:not([aria-disabled="true"]),
+  input[type="checkbox"]:not(:disabled),
+  input[type="radio"]:not(:disabled),
+  label[for],
+  a[href],
+  select:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  [aria-disabled="true"],
+  input:disabled,
+  select:disabled,
+  textarea:disabled {
+    cursor: not-allowed;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pipeline-rail-pulse {
+      animation: none !important;
+    }
+  }
+
+  .reduced-motion *,
+  .reduced-motion *::before,
+  .reduced-motion *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

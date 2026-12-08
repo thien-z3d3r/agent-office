@@ -1,6 +1,11 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import type { ProviderConfig, ProviderId } from "@agent-office/protocol";
+import {
+  ALL_PROVIDER_IDS,
+  type ProviderConfig,
+  type ProviderId,
+} from "@agent-office/protocol";
+import { resolveJcodeBinary } from "../../config/load-config.ts";
 import {
   PROVIDER_METADATA,
   SCRUBBED_SECRET_ENV_KEYS,
@@ -16,7 +21,6 @@ const execFileAsync = promisify(execFile);
 const DEFAULT_TTL_MS = 60_000;
 const DEFAULT_ERROR_TTL_MS = 10_000;
 const DEFAULT_TIMEOUT_MS = 3_500;
-const DEFAULT_JCODE_BINARY = "/home/skadi/.local/bin/jcode";
 const DEFAULT_KIMI_BASE_URL = "https://api.kimi.com/coding/v1";
 
 export type ExecFileFn = (
@@ -118,7 +122,8 @@ export function createModelDiscoveryAdapter(
   const execFileFn: ExecFileFn =
     deps?.execFileFn ??
     ((file, args, options) => execFileAsync(file, [...args], options));
-  const fetchFn: FetchFn = deps?.fetchFn ?? ((input, init) => fetch(input, init));
+  const fetchFn: FetchFn =
+    deps?.fetchFn ?? ((input, init) => fetch(input, init));
   const nowFn = deps?.nowFn ?? (() => Date.now());
   const ttlMs = deps?.ttlMs ?? DEFAULT_TTL_MS;
   const errorTtlMs = deps?.errorTtlMs ?? DEFAULT_ERROR_TTL_MS;
@@ -129,7 +134,6 @@ export function createModelDiscoveryAdapter(
     { expiresAt: number; result: ModelDiscoveryResult }
   >();
   const inFlight = new Map<ProviderId, Promise<ModelDiscoveryResult>>();
-  // Track cache invalidations so an in-flight probe from before clearCache cannot repopulate stale data.
   const generationByProvider = new Map<ProviderId, number>();
 
   const getGeneration = (provider: ProviderId): number =>
@@ -144,7 +148,7 @@ export function createModelDiscoveryAdapter(
 
     try {
       if (meta.authMode === "jcode-oauth") {
-        const binary = cfg?.binary ?? DEFAULT_JCODE_BINARY;
+        const binary = resolveJcodeBinary(cfg?.binary);
         const jcodeProvider = cfg?.jcodeProvider ?? meta.jcodeProvider;
         const { stdout } = await execFileFn(
           binary,
@@ -285,14 +289,7 @@ export function createModelDiscoveryAdapter(
         inFlight.delete(provider);
         return;
       }
-      for (const key of [
-        "antigravity",
-        "claude",
-        "openai_oauth",
-        "openai_api",
-        "kimi_code",
-        "gemini",
-      ] as const) {
+      for (const key of ALL_PROVIDER_IDS) {
         generationByProvider.set(key, getGeneration(key) + 1);
       }
       cache.clear();

@@ -12,7 +12,9 @@ import type { EventStorePort, SecretStorePort } from "../../ports/index.ts";
 
 export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
   private readonly db: DatabaseSync;
+  private readonly isFileBacked: boolean;
   private readonly masterKey: Buffer;
+  private closed = false;
   private stmtAppendEvent!: StatementSync;
   private stmtListEvents!: StatementSync;
   private stmtListAllEvents!: StatementSync;
@@ -28,14 +30,20 @@ export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
 
   constructor(
     dbPath: string = ":memory:",
-    secretPassphrase: string = process.env["OFFICE_MASTER_KEY"] ??
-      "agent-office-local-dev-key-change-me"
+    secretPassphrase?: string
   ) {
+    this.isFileBacked = dbPath !== ":memory:";
+    const passphrase =
+      secretPassphrase?.trim() ||
+      process.env["OFFICE_MASTER_KEY"]?.trim() ||
+      crypto.randomBytes(32).toString("hex");
     this.db = new DatabaseSync(dbPath);
-    if (dbPath !== ":memory:") {
-      this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+    if (this.isFileBacked) {
+      this.db.exec(
+        "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;"
+      );
     }
-    this.masterKey = crypto.scryptSync(secretPassphrase, "agent-office-salt-v1", 32);
+    this.masterKey = crypto.scryptSync(passphrase, "agent-office-salt-v1", 32);
     this.initSchema();
     this.prepareStatements();
   }
@@ -50,12 +58,18 @@ export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
         payload TEXT NOT NULL
       );
 
+      CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
+      CREATE INDEX IF NOT EXISTS idx_events_type ON events(type);
+
       CREATE TABLE IF NOT EXISTS tickets (
         id TEXT PRIMARY KEY,
         stage TEXT NOT NULL,
         updated_at INTEGER NOT NULL,
         payload TEXT NOT NULL
       );
+
+      CREATE INDEX IF NOT EXISTS idx_tickets_stage ON tickets(stage);
+      CREATE INDEX IF NOT EXISTS idx_tickets_updated_at ON tickets(updated_at DESC);
 
       CREATE TABLE IF NOT EXISTS stage_runs (
         run_id TEXT PRIMARY KEY,
@@ -66,6 +80,9 @@ export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
         started_at INTEGER NOT NULL,
         ended_at INTEGER
       );
+
+      CREATE INDEX IF NOT EXISTS idx_stage_runs_ticket ON stage_runs(ticket_id);
+      CREATE INDEX IF NOT EXISTS idx_stage_runs_status ON stage_runs(status);
 
       CREATE TABLE IF NOT EXISTS secrets (
         key_name TEXT PRIMARY KEY,
@@ -119,7 +136,21 @@ export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
   }
 
   close(): void {
+    if (this.closed) return;
+    this.closed = true;
     this.db.close();
+  }
+
+  checkpointAndClose(): void {
+    if (this.closed) return;
+    if (this.isFileBacked) {
+      try {
+        this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      } catch {
+        // Proceed with close even if checkpoint fails during shutdown.
+      }
+    }
+    this.close();
   }
 
   append(event: AgentEvent): void {
@@ -132,6 +163,33 @@ export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
     );
     if (validated.t === "ticket.upsert") {
       this.saveTicket(validated.ticket);
+    }
+  }
+
+  appendBatch(events: readonly AgentEvent[]): void {
+    if (events.length === 0) return;
+    const validatedList = events.map((ev) => AgentEventSchema.parse(ev));
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const validated of validatedList) {
+        this.stmtAppendEvent.run(
+          validated.id,
+          validated.ts,
+          validated.t,
+          JSON.stringify(validated)
+        );
+        if (validated.t === "ticket.upsert") {
+          this.saveTicket(validated.ticket);
+        }
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure.
+      }
+      throw err;
     }
   }
 

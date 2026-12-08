@@ -5,6 +5,7 @@ import {
   officeReducer,
   type AgentEvent,
   type AgentRoleId,
+  type OfficeLimits,
   type OfficeStateSnapshot,
   type ProviderId,
   type ProviderModelCatalog,
@@ -40,9 +41,21 @@ export type {
   ObsidianVaultStatus,
 } from "./office-transport.ts";
 
+const DEFAULT_OFFICE_LIMITS: OfficeLimits = {
+  reviewRounds: 2,
+  qaBounces: 2,
+  askAgentPerStage: 2,
+  maxTurnsPerStage: 12,
+  dailyUsd: 15,
+  ticketUsd: 2,
+  concurrency: { total: 4 },
+  stageTimeoutMs: 180_000,
+};
+
 export interface OfficeStoreState {
   snapshot: OfficeStateSnapshot;
   roles: RoleConfig[];
+  limits: OfficeLimits;
   connected: boolean;
   selectedRoleId: AgentRoleId;
   selectedTicketId: string | null;
@@ -58,6 +71,7 @@ export interface OfficeStoreState {
   vaultStatus: ObsidianVaultStatus | null;
   pipelineCanvas: ObsidianCanvasGraph | null;
   pipelineLoading: boolean;
+  pipelineError: string | null;
   recentEvents: AgentEvent[];
   lastError: string | null;
   modelsError: string | null;
@@ -106,6 +120,7 @@ const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 const PERFORMANCE_MODE_STORAGE_KEY = "agent-office:performance-mode";
 const EVENT_BATCH_WINDOW_MS = 56;
 const MAX_RECENT_EVENTS = 60;
+const MAX_SEEN_EVENT_IDS = 120;
 
 function getReducedMotionMediaQuery(): MediaQueryList | null {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -145,24 +160,38 @@ function savePerformanceMode(enabled: boolean): void {
   }
 }
 
+function isActivityFeedEvent(ev: AgentEvent): boolean {
+  return ev.t !== "agent.text";
+}
+
 function prependRecentEvents(
   prev: readonly AgentEvent[],
   batch: readonly AgentEvent[],
   immediate?: AgentEvent,
   limit = MAX_RECENT_EVENTS
 ): AgentEvent[] {
-  const incomingCount = batch.length + (immediate ? 1 : 0);
+  const filteredBatch: AgentEvent[] = [];
+  for (let i = 0; i < batch.length; i++) {
+    const ev = batch[i]!;
+    if (isActivityFeedEvent(ev)) {
+      filteredBatch.push(ev);
+    }
+  }
+  const nextImmediate =
+    immediate && isActivityFeedEvent(immediate) ? immediate : undefined;
+
+  const incomingCount = filteredBatch.length + (nextImmediate ? 1 : 0);
   if (incomingCount === 0) return prev as AgentEvent[];
 
   const total = Math.min(limit, prev.length + incomingCount);
   const out = new Array<AgentEvent>(total);
   let writeIdx = 0;
 
-  if (immediate && writeIdx < limit) {
-    out[writeIdx++] = immediate;
+  if (nextImmediate && writeIdx < limit) {
+    out[writeIdx++] = nextImmediate;
   }
-  for (let i = batch.length - 1; i >= 0 && writeIdx < limit; i--) {
-    out[writeIdx++] = batch[i]!;
+  for (let i = filteredBatch.length - 1; i >= 0 && writeIdx < limit; i--) {
+    out[writeIdx++] = filteredBatch[i]!;
   }
   for (let i = 0; i < prev.length && writeIdx < limit; i++) {
     out[writeIdx++] = prev[i]!;
@@ -205,6 +234,7 @@ function enqueueCoalescedEvent(
         ...event,
         inTok: existing.inTok + event.inTok,
         outTok: existing.outTok + event.outTok,
+        cachedTok: (existing.cachedTok ?? 0) + (event.cachedTok ?? 0),
         costUsd: existing.costUsd + event.costUsd,
       };
       return;
@@ -219,10 +249,25 @@ function toErrorMessage(err: unknown): string {
 
 export const useOfficeStore = create<OfficeStoreState>((set, get) => {
   let reducedMotionUserOverride = false;
+  let modelCatalogRequestSeq = 0;
+  // Track applied event IDs across both WS and HTTP mutation responses so an event is never reduced twice regardless of arrival order.
+  const seenEventIds = new Set<string>();
+
+  const markEventSeen = (eventId: string | undefined): boolean => {
+    if (!eventId) return false;
+    if (seenEventIds.has(eventId)) return true;
+    seenEventIds.add(eventId);
+    if (seenEventIds.size > MAX_SEEN_EVENT_IDS) {
+      const oldest = seenEventIds.values().next().value;
+      if (oldest) seenEventIds.delete(oldest);
+    }
+    return false;
+  };
 
   return {
     snapshot: createInitialOfficeState(),
     roles: DEFAULT_ROLES,
+    limits: DEFAULT_OFFICE_LIMITS,
     connected: false,
     selectedRoleId: "be",
     selectedTicketId: null,
@@ -238,6 +283,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => {
     vaultStatus: null,
     pipelineCanvas: null,
     pipelineLoading: false,
+    pipelineError: null,
     recentEvents: [],
     lastError: null,
     modelsError: null,
@@ -298,14 +344,18 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => {
           if (immediateEvent) {
             nextSnapshot = officeReducer(nextSnapshot, immediateEvent);
           }
+          const nextRecent = prependRecentEvents(
+            prev.recentEvents,
+            batch,
+            immediateEvent,
+            MAX_RECENT_EVENTS
+          );
+          if (nextRecent === prev.recentEvents) {
+            return { snapshot: nextSnapshot };
+          }
           return {
             snapshot: nextSnapshot,
-            recentEvents: prependRecentEvents(
-              prev.recentEvents,
-              batch,
-              immediateEvent,
-              MAX_RECENT_EVENTS
-            ),
+            recentEvents: nextRecent,
           };
         });
       };
@@ -320,9 +370,10 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => {
           commitEvents();
           set({ connected: false });
         },
-        onSnapshot: (state, roles) => {
+        onSnapshot: (state, roles, limits) => {
           clearBatchTimer();
           pendingBatch = [];
+          seenEventIds.clear();
           set({
             snapshot: {
               ...createInitialOfficeState(),
@@ -336,9 +387,28 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => {
               roleModels: normalizeRoleModels(state.roleModels),
             },
             roles: roles?.length ? roles : get().roles,
+            limits: limits ?? get().limits,
           });
         },
         onEvent: (event) => {
+          if (markEventSeen(event.id)) {
+            set((prev) => {
+              const alreadyInFeed = prev.recentEvents.some(
+                (existing) => existing.id === event.id
+              );
+              if (alreadyInFeed) return prev;
+              const nextRecent = prependRecentEvents(
+                prev.recentEvents,
+                [],
+                event,
+                MAX_RECENT_EVENTS
+              );
+              return nextRecent === prev.recentEvents
+                ? prev
+                : { recentEvents: nextRecent };
+            });
+            return;
+          }
           if (event.t === "agent.text" || event.t === "usage") {
             enqueueCoalescedEvent(pendingBatch, event);
             if (batchTimerId === null) {
@@ -375,23 +445,28 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => {
     },
 
     fetchPipelineStatus: async () => {
-      set({ pipelineLoading: true });
+      set({ pipelineLoading: true, pipelineError: null });
       try {
         const data = await fetchPipelineStatus();
         set({
           vaultStatus: data.vault,
           pipelineLoading: false,
+          pipelineError: null,
         });
-      } catch {
-        set({ pipelineLoading: false });
+      } catch (err) {
+        set({
+          pipelineLoading: false,
+          pipelineError: toErrorMessage(err),
+        });
       }
     },
 
     fetchPipelineCanvas: async (profile = "cloud") => {
       try {
         const data = await fetchPipelineCanvas(profile);
-        set({ pipelineCanvas: data.canvas });
-      } catch {
+        set({ pipelineCanvas: data.canvas, pipelineError: null });
+      } catch (err) {
+        set({ pipelineError: toErrorMessage(err) });
       }
     },
 
@@ -408,18 +483,21 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => {
 
     fetchProviderModels: async (providerId, refresh = false) => {
       const target = providerId ?? get().snapshot.activeProvider;
+      const reqSeq = ++modelCatalogRequestSeq;
       set({ modelCatalogLoading: true, modelCatalogError: null });
       try {
         const catalog = await fetchProviderModelsApi(target, refresh);
         set((prev) => ({
-          modelCatalogLoading: false,
-          modelCatalogError: null,
+          ...(reqSeq === modelCatalogRequestSeq
+            ? { modelCatalogLoading: false, modelCatalogError: null }
+            : {}),
           modelCatalogByProvider: {
             ...prev.modelCatalogByProvider,
             [target]: catalog,
           },
         }));
       } catch (err) {
+        if (reqSeq !== modelCatalogRequestSeq) return;
         set({
           modelCatalogLoading: false,
           modelCatalogError: toErrorMessage(err),
@@ -486,10 +564,12 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => {
           model,
           roleModels
         );
+        const alreadyReduced = event ? markEventSeen(event.id) : false;
         set((prev) => {
-          const nextSnapshot = event
-            ? officeReducer(prev.snapshot, event)
-            : prev.snapshot;
+          const nextSnapshot =
+            event && !alreadyReduced
+              ? officeReducer(prev.snapshot, event)
+              : prev.snapshot;
           const cached = prev.modelCatalogByProvider[nextSnapshot.activeProvider];
           return {
             lastError: null,
@@ -514,9 +594,12 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => {
     updateProviderModels: async (input) => {
       try {
         const res = await postProviderModels(input);
+        const alreadyReduced = res.event ? markEventSeen(res.event.id) : false;
         set((prev) => {
           const nextSnapshot = res.event
-            ? officeReducer(prev.snapshot, res.event)
+            ? alreadyReduced
+              ? prev.snapshot
+              : officeReducer(prev.snapshot, res.event)
             : {
                 ...prev.snapshot,
                 activeModel: res.activeModel,

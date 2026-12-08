@@ -1,48 +1,50 @@
 # Agent Office
 
-Agent Office is a self-hosted 3D workspace for running multi-agent software tasks on a local machine. One configured AI provider powers all 8 engineering roles (`em`, `pm`, `tl`, `fe`, `be`, `qa`, `reviewer`, `devops`), each working inside an isolated Git worktree. A Three.js cel-shaded 3D scene and a React HUD built with Astryx (`@astryxdesign/core`) display live tool calls, terminal output, worktree diffs, and Director approval gates over WebSocket.
+Agent Office is a self-hosted 3D workspace for running multi-agent software tasks on a local machine. One configured AI provider powers all 8 engineering roles (`em`, `pm`, `tl`, `fe`, `be`, `qa`, `reviewer`, `devops`), each working inside an isolated Git worktree. A Three.js cel-shaded 3D scene and a React HUD built with Astryx (`@astryxdesign/core`) display live tool calls, terminal output, worktree diffs, pipeline stages, and Director approval gates over WebSocket.
 
 ![Agent Office 3D workspace in day mode](docs/screenshots/01-overview-day.png)
 
 ## Architecture
 
-The repository is an npm workspace monorepo. The backend follows hexagonal boundaries (`domain <- ports <- application <- adapters`), checked automatically by `scripts/arch-check.ts`.
+The repository is an npm workspace monorepo. Backend hexagonal boundaries (`domain <- ports <- application <- adapters`), protocol purity (`packages/protocol/src/`), and zero circular imports in `apps/web/src/` are enforced automatically by `scripts/arch-check.ts`.
 
 | Path | Layer | Responsibility |
 |---|---|---|
-| `packages/protocol/` | Shared contract | Zod schemas (`schemas.ts`), initial snapshot builder (`state.ts`), and pure event reducer (`reducer.ts`) covering 13 `AgentEvent` variants, `Ticket`, `TaskTableRow`, `ModelCatalogEntry`, and `OfficeConfig`. |
-| `apps/server/src/domain/` | Domain | Ticket state machine (`ticket-machine.ts`), shell command policy (`command-policy.ts`), provider registry (`providers.ts`), curated model catalog (`model-catalog.ts`), and role tool rules (`roles.ts`). Contains no Node I/O imports. |
-| `apps/server/src/ports/` | Ports | Interfaces for `AgentRuntimePort`, `EventStorePort`, `WorkspacePort`, `SecretStorePort`, and `ModelDiscoveryPort`. |
-| `apps/server/src/application/` | Application | `OfficeOrchestrator` (`orchestrator.ts`), `TaskTable` builder (`task-table.ts`), coalesced stage runner (`stage-runner.ts`), and standup flow (`standup.ts`). |
-| `apps/server/src/adapters/` | Adapters | `SQLiteOfficeStore` (`node:sqlite` WAL mode, prepared `StatementSync`, AES-256-GCM secrets), `GitWorktreeAdapter` (`.worktrees/<role>-<ticketId>`), HTTP and WebSocket server (`http/server.ts`), live model discovery (`runtimes/model-discovery.ts`), and runtime adapters (`scripted`, `jcode`, `ai-sdk`, `claude-agent-sdk`, `codex-sdk`). |
-| `apps/web/src/scene/` | 3D scene | `OfficeCanvas.tsx` (on-demand WebGL loop, adaptive frame pacing, raycasting), `toon.ts` (3-step cel shading and static geometry merging), `toon-outline.ts` (instancing-aware outline pass and layer-1 overlay pass), `toon-actors.ts` (`ToonWorkerPool`, `ToonLaptopPool`, merged `OfficeDog`, `ConfettiSystem`), `models.ts`, `nav-and-intent.ts` (grid A* and `IntentQueue`), and room builders under `world/`. |
-| `apps/web/src/components/` | 2D HUD | 18 React modules built on `@astryxdesign/core` and `lucide-react` (`TopBar`, `HudDock`, `SidePanel`, `WorkersPanel`, `WorkerRow`, `TaskTablePanel`, `SpendPanel`, `EventFeed`, `ApprovalDock`, `DispatchTicketModal`, `AgentInspectorModal`, `ProvidersModal`, `ModelCatalogTab`, `ModalDialog`, `TelescopeOverlay`, `LoadingOverlay`, `ErrorBanner`, `format-event.ts`). |
-| `apps/web/src/themes/agent-office/` | Theme | Custom `agent-office` Astryx theme (`agentOfficeTheme.ts`) extending `@astryxdesign/theme-stone`, compiled into `agent-office.css` and `agent-office.js`. |
-| `apps/web/src/store/` | Client state | Zustand store (`office-store.ts` with 56 ms streaming batching and Low GPU persistence), WebSocket/REST client (`office-transport.ts`), provider catalog helpers (`provider-catalog.ts`), and default roles (`default-roles.ts`). |
+| `packages/protocol/src/` | Shared contract | Modular Zod schemas (`schemas/{common,ticket,pipeline,config,events}.ts`), shared constants (`constants/{roles,providers,pipeline}.ts`), initial snapshot builder (`state.ts`), and pure event reducer (`reducer.ts`) covering all `AgentEvent` variants, `Ticket`, `TaskTableRow`, `PipelineRunState`, `Obsidian*` DTOs, and `OfficeConfig`. |
+| `apps/server/src/domain/` | Domain | Ticket state machine (`ticket-machine.ts`), shell command policy (`command-policy.ts`), provider registry (`providers.ts`), curated model catalog (`model-catalog.ts`), pipeline heuristics (`pipeline.ts`), and role tool rules (`roles.ts`). Pure TypeScript with zero Node I/O imports. |
+| `apps/server/src/ports/` | Ports | Split interfaces for `AgentRuntimePort` (`runtime.ts`), `EventStorePort` / `SecretStorePort` (`event-store.ts`), `WorkspacePort` (`worktree.ts`), `ModelDiscoveryPort` (`model-discovery.ts`), and `ObsidianPipelinePort` (`obsidian.ts`). |
+| `apps/server/src/config/` | Config | `load-config.ts` loads `office.config.yaml`, expands `~` paths, resolves the `jcode` binary, manages the per-machine `0600` `.office-data/.master-key`, and bootstraps the isolated standalone `.office-data/sandbox-repo`. |
+| `apps/server/src/application/` | Application | `OfficeOrchestrator` (`orchestrator.ts` with concurrency semaphore, ticket cancellation, and batched commits), `TaskTable` builder (`task-table.ts`), modular stage runner (`stage-runner/{types,context,prompts,run-stage,drive-ticket}.ts`), and standup flow (`standup.ts`). |
+| `apps/server/src/adapters/` | Adapters | `SQLiteOfficeStore` (`node:sqlite` WAL mode, `busy_timeout = 5000`, secondary indexes, transactional `appendBatch`, `checkpointAndClose`, AES-256-GCM secrets), `GitWorktreeAdapter` (standalone repo guard + non-mutating `getDiff`), async cached `ObsidianVaultPipelineAdapter`, modular HTTP/WS server (`http/{server,ws-hub,static-files,http-utils}.ts`, `http/routes/{system,tickets,providers,obsidian}.ts`), live model discovery (`runtimes/model-discovery.ts`), and runtime adapters (`scripted`, `jcode/*`, `ai-sdk/*`, `claude-agent-sdk`, `codex-sdk`). |
+| `apps/web/src/scene/` | 3D scene | `OfficeCanvas.tsx` (on-demand WebGL loop, adaptive frame pacing, deferred laptop throttle wake timer, movement-gated shadows), `toon.ts`, `toon-outline.ts`, modular actors under `actors/` (`worker-pool.ts`, `worker-stance.ts`, `laptop-pool.ts`, `office-dog.ts`, `confetti.ts`), `models.ts`, `nav-and-intent.ts`, and room builders under `world/`. |
+| `apps/web/src/features/` | 2D HUD | Feature-grouped React modules (`hud/`, `drawer/`, `activity/`, `approvals/`, `pipeline/`, `inspector/`, `dispatch/`, `providers/`, `command-palette/`) plus `shared/ui/` (`ModalDialog`, `RingGauge`) and `types/ui.ts`. |
+| `apps/web/src/styles/` | Styles | Modular cascade-layered stylesheets (`index.css`, `tokens.css`, `layout.css`, `topbar.css`, `drawer.css`, `pipeline.css`, `modals.css`, `responsive.css`, `fonts.css`). |
+| `apps/web/src/themes/agent-office/` | Theme | Standalone `agent-office` Astryx theme (`agentOfficeTheme.ts`) compiled into `agent-office.css` and `agent-office.js`, paired with Latin-only `Figtree` and `JetBrains Mono` fonts. |
+| `apps/web/src/store/` | Client state | Zustand store (`office-store.ts` with 56 ms streaming batching, event ID deduplication, `limits` sync, and `Low GPU` persistence), shared selectors (`selectors.ts`), WebSocket/REST client (`office-transport.ts`), provider catalog helpers (`provider-catalog.ts`), and default roles (`default-roles.ts`). |
 | `assets/` | 3D assets | Headless Blender Python builders (`assets/scripts/build_*.py`, `export_all.py`) and GLB budget checker (`assets/scripts/check_budgets.ts`). |
-| `scripts/` | Tooling | Architecture boundary checker (`arch-check.ts`) and online SQLite backup script (`backup-sqlite.ts`). |
+| `scripts/` | Tooling | Architecture and cycle checker (`arch-check.ts`) and online SQLite backup script (`backup-sqlite.ts`). |
 
 ## Single-provider execution and task table
 
-You configure one active provider for the whole office (`snapshot.activeProvider`, defaulting to `antigravity` via `jcode` OAuth). You can switch it live from the top command bar or through `POST /api/provider`. Each active provider supports an optional default model override (`snapshot.activeModel`) and per-role overrides (`snapshot.roleModels`). The server resolves each role using `roleModels[role] ?? activeModel ?? providerDefaultModel` and clears old role overrides when you switch to a different provider.
+You configure one active provider for the whole office (`snapshot.activeProvider`, defaulting to `antigravity` via `jcode` OAuth). Switch it live from the top command bar or through `POST /api/provider`. Each active provider supports an optional default model override (`snapshot.activeModel`) and per-role overrides (`snapshot.roleModels`). The server resolves each role using `roleModels[role] ?? activeModel ?? providerDefaultModel` and clears old role overrides when you switch to a different provider. There is no cross-provider fallback.
 
 Dispatching a ticket or replaying a fixture creates an ordered Task Table (`TaskTableRow[]`) matched to the ticket size (`S`, `M`, or `L`) and primary engineer (`fe` or `be`):
 
-1. Size `S` generates 4 rows: EM triage (`task-table/<id>.json`), FE or BE implementation in `.worktrees/<role>-<id>`, Reviewer diff audit (`git diff main...agent/<id>`), and DevOps build verification plus Director merge approval (`git merge agent/<id> -> main`).
-2. Size `M` generates 5 rows, adding a QA verification step in the QA worktree between Review and DevOps.
+1. Size `S` generates 4 rows: EM triage (`task-table/<id>.json`), FE or BE implementation in `.worktrees/ticket-<id>`, Reviewer diff audit (`git diff main...agent/<id>`), and DevOps build verification plus Director merge approval (`git merge agent/<id> -> main`).
+2. Size `M` generates 5 rows, adding a QA verification step in the shared ticket worktree between Review and DevOps.
 3. Size `L` generates 7 rows, adding PM specification (`docs/specs/<id>.md`) and TL architecture notes (`docs/adr/<id>.md`) before implementation, followed by Review, QA, and DevOps.
 
 ![Unified provider selector and task table](docs/screenshots/02-provider-task-table.png)
 
 ## Interface and controls
 
-The 2D HUD uses `@astryxdesign/core` components styled with the `agent-office` theme in light (Day) and dark (Night) modes. A single top command bar (`TopBar` and `HudDock`) holds the connection status pill, active provider selector, active model shortcut, 3-way camera switcher (`Office`, `Standup`, `Loft`), primary `Dispatch` button, `Demos` menu, settings button, Day/Night switch, and right drawer toggle.
+The 2D HUD uses `@astryxdesign/core` components styled with the standalone `agent-office` theme in light (Day) and dark (Night) modes. A single top command bar (`TopBar` and `HudDock`) holds the connection status indicator, active worker count, Pipeline status pill, active provider selector, active model shortcut, 3-way camera switcher (`Office`, `Standup`, `Loft`), primary `Dispatch` button, `Demos` menu, `Search` (`Ctrl+K` / `Cmd+K`), settings button, Day/Night switch, and drawer toggle.
 
-On the right, a collapsible workspace drawer (`SidePanel`) groups the `Workers` and `Tasks` tabs above a compact footer (`SpendPanel`) with the session spend meter, `Reduced motion` switch, and `Low GPU` switch. A bottom-left `Activity` ticker (`EventFeed`) shows the 2 latest events by default and expands to 10 on click. When an agent hits an approval gate, a floating `ApprovalDock` appears at the bottom center. Approving or denying resolves both live runs and replayed fixture approvals cleanly.
+On the right, a collapsible workspace drawer (`SidePanel`) groups the `Workers`, `Pipeline`, `Tasks`, and `Feed` tabs above a compact footer (`SpendPanel`) with the session spend meter (bound to configured `limits.dailyUsd`), `Reduced motion` switch, and `Low GPU` switch. Desktop viewports also display a bottom-left `Activity` ticker (`EventFeed`) and bottom-center `PipelineDock`. When an agent hits an approval gate, a floating `ApprovalDock` appears at the bottom center.
 
 ### Agent inspector
 
-Click any 3D worker or any row in the Workers or Tasks tab to open the Agent Inspector dialog. A role tab strip across the top switches between all 8 seats. Below it, the dialog shows the active provider and runtime, resolved model (marked as default or override), sub-agent ID (`sub-<provider>-<role>-<order>`), token and USD totals, allowed tool chips, a copyable Laptop Terminal Stream, and a syntax-highlighted Git Worktree Diff.
+Click any 3D worker or any row in `Workers`, `Tasks`, or `Feed` to open the Agent Inspector dialog. A role tab strip across the top switches between all 8 seats. Below it, the dialog shows the active provider and runtime, resolved model (marked as default or override), sub-agent ID (`sub-<provider>-<role>-<order>`), token and USD totals, allowed tool chips, a copyable Laptop Terminal Stream, and a syntax-highlighted Git Worktree Diff.
 
 ![Agent inspector modal showing terminal stream and worktree diff](docs/screenshots/03-agent-inspector.png)
 
@@ -52,7 +54,7 @@ Selecting `Standup` in the top camera switcher calls `POST /api/standup`, moves 
 
 ![Standup meeting room view](docs/screenshots/04-standup-room.png)
 
-Selecting `Loft` shifts the camera to the tripod telescope in the elevated Director Loft overlooking the main floor. Press `Escape` or click `Exit Telescope` to return to the overview camera.
+Selecting `Loft` shifts the camera to the tripod telescope in the Director Loft overlooking the main floor. Press `Escape` or click `Exit Telescope` to return to the overview camera.
 
 ![Director loft telescope view](docs/screenshots/05-loft-telescope.png)
 
@@ -69,28 +71,23 @@ The settings modal (`Providers, Models & Credentials`) splits into two tabs:
 
 ### Day/Night themes, visibility, and accessibility
 
-Switching Day and Night modes updates the Astryx theme tokens (`mode="light"` / `mode="dark"`) together with the 3D sky, fog, sun/moon lighting, and floor tones. Foreground and border tokens meet WCAG 2.2 AA contrast ratios in both modes. Astryx `Dialog` handles modal focus trapping and Escape dismissal, while the HUD layout adapts across desktop and narrow viewports without horizontal overflow.
-
-In the 3D scene, overhead desk signs use double-sided 45-degree pitched canopy boards, and worker nametags and speech bubbles render on Three.js layer 1 with `depthTest = false` so labels stay legible even when looking straight down from an isometric angle.
+Switching Day and Night modes updates the Astryx theme tokens (`mode="light"` / `mode="dark"`) together with the 3D sky, fog, sun/moon lighting, and floor tones. Text pairings exceed WCAG 2.1 AA (`>= 4.5:1`) and interactive control borders exceed WCAG 1.4.11 (`>= 3.0:1`) in both modes. On narrow viewports (`<= 760px`), the workspace drawer expands as a full-screen opaque sheet so it never overlaps topbar controls.
 
 ![Night mode workspace overview](docs/screenshots/07-overview-night.png)
 
 ## Rendering and runtime performance
 
-Several changes keep CPU, GPU, and WebSocket overhead low during both active runs and idle viewing:
-
-- Static room geometry and props merge by material (`mergeStaticWorld`), and all 32 static text, monitor, and desk signs pack into a single `2048x1024` `StaticSignAtlas` mesh. The 8 workers and 8 laptops render through `InstancedMesh` pools (`ToonWorkerPool`, `ToonLaptopPool`), the corgi (`dog-corgi.glb`) merges its 9 primitives into 1 `SkinnedMesh`, and `ConfettiSystem` reuses 1 pre-allocated `InstancedMesh`.
-- When the scene is idle or the browser tab is hidden, `requestAnimationFrame` stops completely (`0 Hz`). During active work or camera drags, frame pacing adapts automatically: standard mode caps at 60 FPS while interacting and 30 FPS for ambient updates (DPR capped at `1.25`), while `Low GPU` mode caps at 30 FPS interactive / 15 FPS ambient, disables outlines and shadows, disables WebGL antialiasing on init, and caps DPR at `1.0`.
-- Worker instance matrices skip GPU uploads when `matricesDirty` is false. Directional `768x768` shadow maps refresh at most every `350 ms` while actors move. Laptop screen textures use `384x256` atlas cells (`anisotropy = 2`) with `300 ms` stream throttling, and wall boards and speech bubbles upload only when their content changes.
-- Unmounting `OfficeCanvas` disposes all instanced and static geometries, materials, textures, shadow maps, and `ToonOutlineEffect` shader caches.
-- Vite splits production bundles into `three-vendor` (`643.1 kB`), `astryx-vendor` (`1,019.8 kB` JS, `74.2 kB` CSS), `react-vendor` (`223.9 kB`), and application code (`225.5 kB` JS, `352.4 kB` CSS). The 7 runtime GLB models under `apps/web/public/models/` total `1.31 MB`.
-- On the backend, SQLite runs in WAL mode (`PRAGMA synchronous = NORMAL`) with cached `StatementSync` statements. `stage-runner.ts` coalesces `agent.text` deltas over `50 ms` windows, and the Zustand store batches incoming streaming updates over `56 ms` windows while keeping closed modals unmounted.
+- Static room geometry and props merge by material (`mergeStaticWorld`), temporary build-time geometries dispose immediately after merging, and static text, monitor, and desk signs pack into one `2048x1024` `StaticSignAtlas` mesh. Workers and laptops render through `InstancedMesh` pools (`ToonWorkerPool`, `ToonLaptopPool`), the corgi (`dog-corgi.glb`) merges its primitives into 1 `SkinnedMesh`, and `ConfettiSystem` reuses 1 pre-allocated `InstancedMesh`.
+- When the scene is idle or the browser tab is hidden, `requestAnimationFrame` stops (`0 Hz`). During active work or camera drags, frame pacing adapts automatically (60 FPS interactive / 30 FPS ambient at `<= 1.25` DPR in standard mode; 30 FPS / 15 FPS at `1.0` DPR with shadows and outlines disabled in `Low GPU` mode).
+- Directional `768x768` shadows update only on actor movement or quality toggle (never on text-only snapshot changes). Laptop stream throttling uses a single deferred wake timer instead of spinning the render loop, and static desk world coordinates are cached once at world build.
+- Production web assets (`apps/web/dist/assets/`) total `2.44 MiB` across `8` Latin `.woff2` fonts (`132 KB`), `240 KiB` raw (`87 KiB` gzip) of lazy-loaded modal, bottom-sheet, and `CodeBlock` chunks, and `2,125 KiB` raw (`593 KiB` gzip, `488 KiB` Brotli) of eager JS+CSS (`three-vendor`, `react-vendor`, `icons-vendor`, `index.js`, `index.css`). Measured WebGL draw calls stay at `63-72` per frame across all three passes (main, outline, overlay). Static files are served with Brotli/Gzip compression and `ETag` / `304 Not Modified` validation.
+- On the backend, SQLite runs in WAL mode (`PRAGMA synchronous = NORMAL`, `busy_timeout = 5000`) with secondary indexes, transactional `appendBatch`, and `PRAGMA wal_checkpoint(TRUNCATE)` on graceful `SIGINT`/`SIGTERM` shutdown. `stage-runner` coalesces `agent.text` deltas over `50 ms` windows, `WorkersPanel` subscribes to shallow primitive status/token fields, and `EventFeed` excludes raw `agent.text` chunks.
 
 ## Setup and usage
 
 ### Prerequisites
 
-- Node.js `>= 22.6` (uses built-in `node:sqlite` and native TypeScript execution)
+- Node.js `>= 22.6` (built-in `node:sqlite` and native TypeScript execution)
 - npm `>= 10` and Git `>= 2.30`
 - Optional: `jcode` CLI (`jcode -p antigravity` or `jcode -p openai`) for OAuth-backed live runs
 - Optional: Blender `>= 4.0` if you regenerate `.glb` files from `assets/scripts/*.py`
@@ -118,19 +115,22 @@ npm run dev:web
 
 | Method and path | Behavior |
 |---|---|
-| `GET /api/health` | Returns `{ ok: true, service: "agent-office-server", ts }`. |
-| `GET /api/state` | Returns `{ state: OfficeStateSnapshot, roles: RoleConfig[] }`. |
+| `GET /api/health` | Returns `{ ok: true, office: string }`. |
+| `GET /api/state` | Returns `{ state: OfficeStateSnapshot, roles: RoleConfig[], limits: OfficeLimits }`. |
 | `GET /api/settings` | Returns active provider, runtime, model, `roleModels`, boolean flags for stored API keys (`configuredKeys`), and `jcode` OAuth status (`jcodeAuth`). Never exposes raw secrets. |
 | `GET /api/models` | Returns curated or live-discovered catalogs (`source: "curated" \| "live"`) for all 6 providers plus active default model and `roleModels` (`?refresh=1` bypasses cache). |
 | `GET /api/providers/:id/models` | Returns `ProviderModelCatalog` for one provider (`?refresh=1` optional). |
 | `POST /api/settings/secrets` | Encrypts and saves `{ keyName, value }` in SQLite (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `KIMI_API_KEY`, `GEMINI_API_KEY`) and clears the model discovery cache. |
 | `POST /api/provider` | Switches the active provider (`{ provider, runtime?, model?, roleModels? }`), emits `provider.changed`, and resyncs active Task Table rows. |
 | `POST /api/provider/models` | Updates the active provider default model, partial `roleModels`, or `resetRoles` (`PATCH /api/provider/models` and `POST /api/models` also work) and emits `provider.changed`. |
-| `POST /api/tickets` | Dispatches a ticket (`{ title, description, size: "S"\|"M"\|"L", authorRole: "fe"\|"be", mode: "scripted"\|"live", autoApproveMerge? }`). |
+| `POST /api/tickets` | Validates payload against `CreateTicketRequestSchema` and dispatches a ticket (`{ title, description, size, authorRole, mode, pipelineProfile?, riskTier?, autonomyLevel?, syncObsidian?, autoApproveMerge? }`). |
 | `POST /api/approvals/:reqId` | Resolves a pending live or replayed Director approval gate (`{ approved: boolean, note? }`). |
 | `POST /api/standup` | Emits `standup.summary` and sends all 8 workers to the meeting room. |
-| `POST /api/fixtures/:name` | Replays a local JSONL fixture (`s-ticket`, `l-ticket-handoff`, `escalation`) and populates the Task Table. |
-| `WS /ws` | Sends `{ type: "snapshot", state, roles }` on connect, followed by `{ type: "event", event: AgentEvent }` messages. |
+| `POST /api/fixtures/:name` | Replays a local JSONL fixture (`s-ticket`, `l-ticket-handoff`, `escalation`, `full-ai-pipeline`) and populates the Task Table. |
+| `GET /api/pipeline/status` | Returns Obsidian vault status, KPIs (null when unmeasured), active pipelines, and compound lessons. |
+| `GET /api/pipeline/canvas` | Parses and returns the configured Obsidian `.canvas` graph (`?profile=cloud\|local`). |
+| `POST /api/pipeline/lessons` | Records a Stage 9 compound lesson in live state and syncs it to Obsidian `Compound Lessons.md`. |
+| `WS /ws` | Sends `{ type: "snapshot", state, roles, limits }` on connect, followed by `{ type: "event", event: AgentEvent }` messages. |
 
 ## Configuration
 
@@ -154,7 +154,9 @@ Startup defaults live in `office.config.yaml` and are validated against `OfficeC
 | `HOST` | Bind address for HTTP and WebSocket traffic. Non-loopback hosts require `OFFICE_ACCESS_TOKEN`. | `127.0.0.1` |
 | `PORT` | Listen port for HTTP and WebSocket traffic. | `4173` |
 | `OFFICE_ACCESS_TOKEN` | Bearer token checked on HTTP and `/ws` requests whenever set (required when `HOST` is non-loopback). | Unset on loopback |
-| `OFFICE_MASTER_KEY` | Passphrase mixed with `os.hostname()` via `crypto.scryptSync` to derive the AES-256-GCM key for SQLite secrets. | `"agent-office-local-default-key"` |
+| `OFFICE_MASTER_KEY` | Passphrase passed to `crypto.scryptSync` to derive the 32-byte AES-256-GCM key for SQLite secrets. | Auto-generated per-machine `0600` key in `.office-data/.master-key` |
+| `OFFICE_ALLOWED_ORIGIN` | Optional comma-separated list of explicit CORS/WebSocket origins allowed alongside loopback origins. | Loopback only |
+| `OBSIDIAN_WORKFLOW_DIR` | Overrides `obsidian.workflowDir` in `office.config.yaml` (`~` expanded automatically). | Configured YAML path |
 
 ### 3D asset checks and export
 
@@ -172,25 +174,25 @@ npm run assets:export
 
 ## Security model
 
-The server binds to `127.0.0.1` by default. Starting on a non-loopback `HOST` without `OFFICE_ACCESS_TOKEN` fails immediately at boot, and non-loopback WebSocket upgrades verify that the `Origin` header host matches.
+The server binds to `127.0.0.1` by default, restricts CORS to loopback or origins listed in `OFFICE_ALLOWED_ORIGIN`, and verifies `Origin` hostnames on WebSocket upgrades using `new URL(origin).hostname`. Starting on a non-loopback `HOST` without `OFFICE_ACCESS_TOKEN` fails at boot, and whenever `OFFICE_ACCESS_TOKEN` is set it is enforced with constant-time comparison on both HTTP and `/ws` requests.
 
-`apps/server/src/domain/command-policy.ts` splits every shell command across compound operators (`;`, `&&`, `||`, `|`, `&`, newlines) and classifies each segment into one of three tiers:
+`apps/server/src/domain/command-policy.ts` evaluates every shell command into `Deny`, `Ask`, or `Allow`:
 
-- `Deny` blocks destructive and privilege-escalation commands (`rm -rf /`, `rm -rf ~`, `sudo`, `mkfs`, `dd if=`, `curl ... | sh`, `wget ... | bash`, `chmod 777`, `git push --force`, fork bombs, and paths escaping the worktree via `..`).
-- `Ask` pauses execution and opens a Director approval card for network downloads, package installs, process termination, file redirections (`>`, `<`), or commands outside the role's `allowCommands` list.
+- `Deny` blocks destructive and privilege-escalation commands (`rm -rf /`, `rm -rf ~`, `sudo`, `mkfs`, `dd if=`, `curl ... | sh`, `wget ... | bash`, `chmod 777`, `git push --force`, fork bombs), credential/environment dumps (`printenv`, `env`, `~/.ssh`, `~/.jcode`, `~/.gemini`, `/etc/passwd`, `/etc/shadow`), and path escapes outside the worktree via `..`, `~/...`, `VAR=/outside`, `--flag=/outside`, or `<`/`>/outside`.
+- `Ask` pauses execution and opens a Director approval card for compound shell expressions (`;`, `&`, `&&`, `||`, `|`, `()`, `$()`, backticks, `$VAR` expansion, CR/LF, redirections `>`/`<`) or any command outside the role's `allowCommands` list.
 - `Allow` runs read-only checks and role-whitelisted commands inside the worktree without prompting.
 
-Each role only sees tools permitted in `office.config.yaml` (`canRoleUseTool`, including path globs such as `write:docs/specs/**`). File writes and commands run inside `.worktrees/<role>-<ticketId>` on branch `agent/<ticketId>`, leaving the main working tree untouched.
+Live sandbox tasks run inside an isolated standalone Git repository bootstrapped at `.office-data/sandbox-repo` from the tracked `sandbox-repo/` seed. `GitWorktreeAdapter` verifies `git rev-parse --show-toplevel` so agent worktrees can never create branches or `.worktrees/` inside the parent monorepo.
 
-API keys saved via `/api/settings/secrets` are encrypted with AES-256-GCM (12-byte random IV and 16-byte auth tag). Child processes started by `GitWorktreeAdapter` or `JcodeRuntimeAdapter` strip `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `KIMI_API_KEY`, `GEMINI_API_KEY`, `OFFICE_MASTER_KEY`, and `OFFICE_ACCESS_TOKEN` before spawning, injecting only the active API-key provider's secret when needed.
+API keys saved via `/api/settings/secrets` are encrypted with AES-256-GCM (12-byte random IV and 16-byte auth tag) using `OFFICE_MASTER_KEY` or a generated per-machine `0600` key stored in `.office-data/.master-key`. Child processes started by `GitWorktreeAdapter`, `JcodeRuntimeAdapter`, or `createModelDiscoveryAdapter` strip `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `KIMI_API_KEY`, `GEMINI_API_KEY`, `MOONSHOT_API_KEY`, `GOOGLE_API_KEY`, `OFFICE_MASTER_KEY`, and `OFFICE_ACCESS_TOKEN` before spawning.
 
 ## Verification commands
 
 ```bash
 npm run build        # Build web assets and run tsc --noEmit across all workspaces
 npm run typecheck    # Typecheck protocol, server, and web workspaces
-npm run arch:check   # Check hexagonal architecture dependency direction
+npm run arch:check   # Check protocol purity, server hexagonal boundaries, and zero web cycles
 npm run assets:check # Check all 7 GLB models against byte and clip budgets
-npm test             # Run all 39 unit and integration tests
+npm test             # Run unit and integration test suites
 npm run db:backup    # Write an online SQLite backup to .office-data/backups/
 ```

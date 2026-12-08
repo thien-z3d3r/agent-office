@@ -2,11 +2,18 @@ import type {
   AgentEvent,
   AgentRoleId,
   AutonomyLevel,
-  CompoundLessonEntry,
   ModelsCatalogResponse,
+  ObsidianCanvasEdge,
+  ObsidianCanvasGraph,
+  ObsidianCanvasNode,
+  ObsidianCompoundLesson,
+  ObsidianRunSummary,
+  ObsidianVaultKpis,
+  ObsidianVaultStatus,
+  OfficeLimits,
   OfficeStateSnapshot,
   PipelineProfile,
-  PipelineRunState,
+  PipelineStatusResponse,
   ProviderId,
   ProviderModelCatalog,
   RiskTier,
@@ -15,83 +22,17 @@ import type {
   TicketSize,
 } from "@agent-office/protocol";
 
-export interface ObsidianRunSummary {
-  runId: string;
-  title: string;
-  file: string;
-  profile: PipelineProfile;
-  status: string;
-  riskTier: string;
-  autonomyLevel: string;
-  modelPrimary: string;
-  tokensTotal: number;
-  cacheHitPct: number;
-  smartZoneOk: boolean;
-  costUsd: number;
-  qaVerdict: string;
-  updated: string;
-}
-
-export interface ObsidianVaultKpis {
-  totalRuns: number;
-  cloudRuns: number;
-  localRuns: number;
-  firstPassQaRatePct: number;
-  cloudAvgCacheHitPct: number;
-  localOffloadRatioPct: number;
-  smartZoneCompliancePct: number;
-  totalCostUsd: number;
-}
-
-export interface ObsidianCompoundLesson {
-  date: string;
-  category: string;
-  runId?: string;
-  lesson: string;
-}
-
-export interface ObsidianVaultStatus {
-  connected: boolean;
-  workflowDir: string;
-  workflowVersion: string;
-  canvasCount: number;
-  moduleCount: number;
-  kpis: ObsidianVaultKpis;
-  recentRuns: ObsidianRunSummary[];
-  recentLessons: ObsidianCompoundLesson[];
-}
-
-export interface PipelineStatusResponse {
-  vault: ObsidianVaultStatus;
-  pipelines: Record<string, PipelineRunState>;
-  compoundLessons: CompoundLessonEntry[];
-}
-
-export interface ObsidianCanvasNode {
-  id: string;
-  type: string;
-  summary: string;
-  text: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  color?: string;
-}
-
-export interface ObsidianCanvasEdge {
-  id: string;
-  fromNode: string;
-  toNode: string;
-  label?: string;
-}
-
-export interface ObsidianCanvasGraph {
-  name: string;
-  path: string;
-  nodes: ObsidianCanvasNode[];
-  edges: ObsidianCanvasEdge[];
-}
+export type {
+  ObsidianCanvasEdge,
+  ObsidianCanvasGraph,
+  ObsidianCanvasNode,
+  ObsidianCompoundLesson,
+  ObsidianRunSummary,
+  ObsidianVaultKpis,
+  ObsidianVaultStatus,
+  OfficeLimits,
+  PipelineStatusResponse,
+};
 
 export interface JcodeAuthInfo {
   provider: string;
@@ -331,7 +272,12 @@ export async function postProviderModels(input: {
 }
 
 type ServerMessage =
-  | { type: "snapshot"; state: OfficeStateSnapshot; roles?: RoleConfig[] }
+  | {
+      type: "snapshot";
+      state: OfficeStateSnapshot;
+      roles?: RoleConfig[];
+      limits?: OfficeLimits;
+    }
   | { type: "event"; event: AgentEvent };
 
 function parseServerMessage(raw: unknown): ServerMessage | null {
@@ -353,7 +299,11 @@ function parseServerMessage(raw: unknown): ServerMessage | null {
 export interface SocketHandlers {
   onOpen: () => void;
   onClose: () => void;
-  onSnapshot: (state: OfficeStateSnapshot, roles?: RoleConfig[]) => void;
+  onSnapshot: (
+    state: OfficeStateSnapshot,
+    roles?: RoleConfig[],
+    limits?: OfficeLimits
+  ) => void;
   onEvent: (event: AgentEvent) => void;
 }
 
@@ -402,7 +352,7 @@ export function connectOfficeSocket(handlers: SocketHandlers): () => void {
       const data = parseServerMessage(msg.data);
       if (!data) return;
       if (data.type === "snapshot") {
-        handlers.onSnapshot(data.state, data.roles);
+        handlers.onSnapshot(data.state, data.roles, data.limits);
       } else {
         handlers.onEvent(data.event);
       }

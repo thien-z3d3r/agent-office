@@ -109,8 +109,8 @@
     --color-text-disabled: light-dark(#a1a1aa, #52525b);
     --color-icon-primary: light-dark(#18181b, #f4f4f5);
     --color-icon-secondary: light-dark(#52525b, #a1a1aa);
-    --color-border: light-dark(rgba(24, 24, 27, 0.10), rgba(255, 255, 255, 0.10));
-    --color-border-emphasized: light-dark(rgba(24, 24, 27, 0.22), rgba(255, 255, 255, 0.22));
+    --color-border: light-dark(rgba(24, 24, 27, 0.14), rgba(255, 255, 255, 0.14));
+    --color-border-emphasized: light-dark(#85858f, #7c7c87);
     --color-neutral: light-dark(rgba(24, 24, 27, 0.06), rgba(255, 255, 255, 0.08));
     --color-overlay: light-dark(rgba(9, 9, 11, 0.42), rgba(0, 0, 0, 0.65));
     --color-overlay-hover: light-dark(rgba(24, 24, 27, 0.045), rgba(255, 255, 255, 0.06));

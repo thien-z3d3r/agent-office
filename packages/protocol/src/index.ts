@@ -17,6 +17,7 @@ export {
   CompoundLessonEntrySchema,
   TicketCommentSchema,
   TicketSchema,
+  CreateTicketRequestSchema,
   ModelIdValueSchema,
   RoleModelOverridesSchema,
   RoleModelMapSchema,
@@ -28,9 +29,10 @@ export {
   TaskTableRowSchema,
   ProviderConfigSchema,
   RoleConfigSchema,
+  OfficeLimitsSchema,
   OfficeConfigSchema,
   AgentEventSchema,
-} from "./schemas.ts";
+} from "./schemas/index.ts";
 export type {
   AgentRoleId,
   AgentStatus,
@@ -48,8 +50,17 @@ export type {
   PipelineStageSnapshot,
   PipelineRunState,
   CompoundLessonEntry,
+  ObsidianRunSummary,
+  ObsidianVaultKpis,
+  ObsidianCompoundLesson,
+  ObsidianCanvasNode,
+  ObsidianCanvasEdge,
+  ObsidianCanvasGraph,
+  ObsidianVaultStatus,
+  PipelineStatusResponse,
   TicketComment,
   Ticket,
+  CreateTicketRequest,
   RoleModelOverrides,
   RoleModelMap,
   ModelTier,
@@ -60,13 +71,20 @@ export type {
   TaskTableRow,
   ProviderConfig,
   RoleConfig,
+  OfficeLimits,
   OfficeConfig,
   AgentEvent,
-} from "./schemas.ts";
+} from "./schemas/index.ts";
 export {
   ALL_PIPELINE_STAGE_IDS,
+  ALL_PROVIDER_IDS,
   ALL_ROLE_IDS,
+  DEFAULT_PIPELINE_STAGES,
+  FULL_AI_PIPELINE_STAGES,
   PROVIDER_DEFAULT_MODELS,
+  type PipelineStageDefinition,
+} from "./constants/index.ts";
+export {
   createInitialOfficeState,
   normalizeRoleModels,
   resolveModelForRole,

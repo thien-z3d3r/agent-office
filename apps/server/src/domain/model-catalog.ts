@@ -1,4 +1,5 @@
 import {
+  ALL_PROVIDER_IDS,
   ModelIdValueSchema,
   type ModelCatalogEntry,
   type ModelTier,
@@ -6,14 +7,7 @@ import {
 } from "@agent-office/protocol";
 import { PROVIDER_METADATA } from "./providers.ts";
 
-export const ALL_PROVIDER_IDS: readonly ProviderId[] = [
-  "antigravity",
-  "claude",
-  "openai_oauth",
-  "openai_api",
-  "kimi_code",
-  "gemini",
-];
+export { ALL_PROVIDER_IDS };
 
 export const CURATED_MODEL_CATALOG: Record<
   ProviderId,

@@ -90,6 +90,7 @@ void main() {
 export class ToonOutlineEffect {
   enabled = true;
   autoClear: boolean;
+  lastFrameDrawCalls = 0;
 
   private readonly renderer: THREE.WebGLRenderer;
   private readonly defaultThickness: number;
@@ -214,15 +215,21 @@ export class ToonOutlineEffect {
     camera.layers.set(0);
     if (!this.enabled) {
       this.renderer.render(scene, camera);
+      const mainCalls = this.renderer.info.render.calls;
       this.renderOverlayLayer(scene, camera);
+      this.lastFrameDrawCalls = mainCalls + this.renderer.info.render.calls;
       return;
     }
     const currentAutoClear = this.renderer.autoClear;
     this.renderer.autoClear = this.autoClear;
     this.renderer.render(scene, camera);
+    const mainCalls = this.renderer.info.render.calls;
     this.renderer.autoClear = currentAutoClear;
     this.renderOutline(scene, camera);
+    const outlineCalls = this.renderer.info.render.calls;
     this.renderOverlayLayer(scene, camera);
+    this.lastFrameDrawCalls =
+      mainCalls + outlineCalls + this.renderer.info.render.calls;
   }
 
   private renderOverlayLayer(scene: THREE.Scene, camera: THREE.Camera): void {

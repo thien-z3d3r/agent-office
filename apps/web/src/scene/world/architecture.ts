@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
+  disposeUnsharedGeometries,
   gradientMap,
   mergeByMaterial,
   mesh,
@@ -86,6 +87,7 @@ export function mergeStaticGlassRun(
   disposables: Set<Disposable>
 ): THREE.Group {
   const merged = mergeByMaterial(runGroup);
+  disposeUnsharedGeometries(runGroup);
   merged.traverse((o) => {
     const m = o as THREE.Mesh;
     if (!m.isMesh) return;

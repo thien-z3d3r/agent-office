@@ -6,7 +6,12 @@ import type {
   TaskTableRow,
   Ticket,
 } from "@agent-office/protocol";
-import { mergeStaticWorld, toon, toonUnique } from "../toon.ts";
+import {
+  disposeUnsharedGeometries,
+  mergeStaticWorld,
+  toon,
+  toonUnique,
+} from "../toon.ts";
 import {
   buildDirectorLoft,
   buildMeetingRoom,
@@ -108,6 +113,7 @@ export function buildAgentOfficeWorld(roles: RoleConfig[]): BuiltOfficeWorld {
 
   const keepSeparate = new Set<THREE.Material>([wallMat, trimMat]);
   const mergedStatic = mergeStaticWorld(staticRoot, keepSeparate, disposables);
+  disposeUnsharedGeometries(staticRoot);
   root.add(mergedStatic);
 
   root.add(mergeStaticGlassRun(staticGlassRoot, disposables));
@@ -115,7 +121,16 @@ export function buildAgentOfficeWorld(roles: RoleConfig[]): BuiltOfficeWorld {
   const atlasMesh = atlas.buildMesh(disposables);
   if (atlasMesh) root.add(atlasMesh);
 
+  root.updateMatrixWorld(true);
+  for (const desk of roleDesks.values()) {
+    desk.seatAnchor.getWorldPosition(desk.seatWorldPos);
+    desk.meetingSeatAnchor.getWorldPosition(desk.meetingSeatWorldPos);
+  }
+
+  let currentNight = false;
   const setNightMode = (night: boolean) => {
+    if (night === currentNight) return;
+    currentNight = night;
     wallMat.color.set(night ? "#c4b9a5" : PALETTE.wall);
     trimMat.color.set(night ? "#687387" : PALETTE.wallTrim);
     paintPlanks(floorCanvas, night);

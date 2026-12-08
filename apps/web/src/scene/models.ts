@@ -53,6 +53,12 @@ function fetchModel(name: ModelName): Promise<GLTF> {
     p = gltfLoader
       .loadAsync(MODEL_URLS[name])
       .then((gltf) => {
+        gltf.scene.traverse((obj) => {
+          const m = obj as THREE.Mesh;
+          if (m.isMesh && m.geometry) {
+            m.geometry.userData.shared = true;
+          }
+        });
         loaded.set(name, gltf);
         return gltf;
       })

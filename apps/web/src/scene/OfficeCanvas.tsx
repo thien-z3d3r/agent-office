@@ -4,6 +4,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { Timer } from "three/addons/misc/Timer.js";
 import type { AgentRoleId } from "@agent-office/protocol";
 import { useOfficeStore } from "../store/office-store.ts";
+import type { CameraPreset } from "../types/ui.ts";
 import { preloadOfficeModels } from "./models.ts";
 import { disposeSharedToonCache } from "./toon.ts";
 import { ToonOutlineEffect } from "./toon-outline.ts";
@@ -16,11 +17,11 @@ import {
   OfficeDog,
   ToonLaptopPool,
   ToonWorkerPool,
-} from "./toon-actors.ts";
+} from "./actors/index.ts";
 
 export interface OfficeCanvasProps {
   nightMode: boolean;
-  cameraPreset: "overview" | "meeting" | "telescope";
+  cameraPreset: CameraPreset;
   onReady: () => void;
   onSelectAgentModal: (roleId: AgentRoleId) => void;
 }
@@ -122,8 +123,8 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
       camera.position.set(9.9, 4.15, 8.9);
       controls.target.set(-5.5, 0.9, -3.8);
     } else if (cameraPreset === "meeting") {
-      camera.position.set(13.7, 7.2, 4.2);
-      controls.target.set(13.7, 0.9, 10.5);
+      camera.position.set(13.7, 2.55, 3.6);
+      controls.target.set(13.7, 1.0, 10.5);
     } else {
       camera.position.set(-4.5, 14.5, 14.5);
       controls.target.set(-5.0, 0.8, -1.5);
@@ -233,15 +234,23 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
     const timer = new Timer();
     let loopRunning = false;
     let rafId = 0;
+    let deferredWakeTimer: ReturnType<typeof setTimeout> | null = null;
     let lastRenderMs = 0;
     let interactiveUntilMs = 0;
     let lastBoardSync = 0;
-    const targetVec = new THREE.Vector3();
+    let lastReportedDrawCalls = -1;
     const needyPosScratch = new THREE.Vector3();
     let doorNear: boolean[] = [];
 
     const isHidden = () =>
       document.visibilityState === "hidden" || document.hidden;
+
+    const clearDeferredWake = () => {
+      if (deferredWakeTimer !== null) {
+        clearTimeout(deferredWakeTimer);
+        deferredWakeTimer = null;
+      }
+    };
 
     const stopLoop = () => {
       loopRunning = false;
@@ -284,6 +293,7 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
 
     const wake = (needsShadow = false, interactive = false) => {
       if (disposed) return;
+      clearDeferredWake();
       if (interactive) {
         interactiveUntilMs = performance.now() + 450;
       }
@@ -316,6 +326,7 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
 
       let sceneActive = false;
       let shadowDirty = false;
+      let minDeferredPaintMs = 0;
 
       if (builtWorld && workerPool && laptopPool) {
         let hasNeedy = false;
@@ -342,13 +353,14 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
             hasNeedy = true;
           }
 
-          let desiredRotY = desk.def.rotY + Math.PI;
-          if (live.status === "standup") {
-            desk.meetingSeatAnchor.getWorldPosition(targetVec);
-            desiredRotY = desk.meetingSeatAnchor.rotation.y;
-          } else {
-            desk.seatAnchor.getWorldPosition(targetVec);
-          }
+          const targetVec =
+            live.status === "standup"
+              ? desk.meetingSeatWorldPos
+              : desk.seatWorldPos;
+          const desiredRotY =
+            live.status === "standup"
+              ? desk.meetingSeatAnchor.rotation.y
+              : desk.def.rotY + Math.PI;
 
           const dx = targetVec.x - pos.x;
           const dz = targetVec.z - pos.z;
@@ -395,14 +407,21 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
             snap.activeProvider,
             nowPerf
           );
-          const laptopMoved = laptopPool.updateLaptop(
+          const laptopRes = laptopPool.updateLaptop(
             role.id,
             dt,
             live,
             isReduced,
             nowPerf
           );
-          if (workerRes.animating || laptopMoved) sceneActive = true;
+          if (workerRes.animating || laptopRes.animating) sceneActive = true;
+          if (
+            laptopRes.deferredPaintMs > 0 &&
+            (minDeferredPaintMs === 0 ||
+              laptopRes.deferredPaintMs < minDeferredPaintMs)
+          ) {
+            minDeferredPaintMs = laptopRes.deferredPaintMs;
+          }
           if (workerMoved || workerRes.shadowDirty) shadowDirty = true;
         }
 
@@ -463,8 +482,21 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
       }
       effect.render(scene, camera);
 
+      const drawCalls = effect.lastFrameDrawCalls;
+      if (drawCalls !== lastReportedDrawCalls) {
+        lastReportedDrawCalls = drawCalls;
+        canvas.dataset.drawCalls = String(drawCalls);
+      }
+
       if (builtWorld && !controlsActive && !sceneActive) {
         stopLoop();
+        if (minDeferredPaintMs > 0 && !disposed && !isHidden()) {
+          clearDeferredWake();
+          deferredWakeTimer = setTimeout(() => {
+            deferredWakeTimer = null;
+            wake(false);
+          }, minDeferredPaintMs);
+        }
       }
     };
 
@@ -482,7 +514,8 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
       storeState.reducedMotion = next.reducedMotion;
       storeState.performanceMode = next.performanceMode;
 
-      let needsShadow = true;
+      // Only force shadow map rebake on render-quality toggle; actor movement flags shadowDirty naturally inside animate().
+      let needsShadow = false;
       if (next.reducedMotion !== prev.reducedMotion) {
         controls.enableDamping = !next.reducedMotion;
         controls.update();
@@ -615,6 +648,7 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
     const onControlsWake = () => wake(false, true);
     const onVisibilityChange = () => {
       if (isHidden()) {
+        clearDeferredWake();
         stopLoop();
       } else {
         timer.reset();
@@ -650,6 +684,7 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
     return () => {
       disposed = true;
       wakeRef.current = null;
+      clearDeferredWake();
       stopLoop();
       window.removeEventListener("resize", onResize);
       window.removeEventListener("keydown", onKeyDown);

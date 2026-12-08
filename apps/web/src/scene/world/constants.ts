@@ -167,6 +167,8 @@ export interface DeskAnchorSet {
   laptopAnchor: THREE.Object3D;
   seatAnchor: THREE.Object3D;
   meetingSeatAnchor: THREE.Object3D;
+  seatWorldPos: THREE.Vector3;
+  meetingSeatWorldPos: THREE.Vector3;
 }
 
 export const ROLE_DESK_PLACEMENTS: Record<AgentRoleId, DeskPlacement> = {

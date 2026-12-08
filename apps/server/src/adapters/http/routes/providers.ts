@@ -1,0 +1,318 @@
+import type http from "node:http";
+import {
+  ALL_PROVIDER_IDS,
+  ProviderIdSchema,
+  RoleModelOverridesSchema,
+  RuntimeKindSchema,
+  type AgentRoleId,
+  type ProviderId,
+  type ProviderModelCatalog,
+  type RuntimeKind,
+} from "@agent-office/protocol";
+import type { OfficeOrchestrator } from "../../../application/orchestrator.ts";
+import { resolveJcodeBinary } from "../../../config/load-config.ts";
+import {
+  mergeCuratedAndDiscoveredModels,
+  validateModelString,
+} from "../../../domain/model-catalog.ts";
+import {
+  MANAGED_SECRET_KEY_SET,
+  PROVIDER_METADATA,
+} from "../../../domain/providers.ts";
+import type {
+  ModelDiscoveryPort,
+  SecretStorePort,
+} from "../../../ports/index.ts";
+import { probeJcodeAuthStatus } from "../../runtimes/jcode/index.ts";
+import {
+  HttpError,
+  isPlainObject,
+  readJsonBody,
+  sendJson,
+  type CorsContext,
+} from "../http-utils.ts";
+
+export async function handleProviderRoutes(args: {
+  req: http.IncomingMessage;
+  res: http.ServerResponse;
+  url: URL;
+  orchestrator: OfficeOrchestrator;
+  secrets: SecretStorePort;
+  modelDiscovery: ModelDiscoveryPort;
+  cors: CorsContext;
+}): Promise<boolean> {
+  const { req, res, url, orchestrator, secrets, modelDiscovery, cors } = args;
+
+  const buildProviderCatalog = async (
+    provider: ProviderId,
+    forceRefresh: boolean
+  ): Promise<ProviderModelCatalog> => {
+    const snap = orchestrator.getSnapshot();
+    const discovery = await modelDiscovery.discoverModels(provider, {
+      forceRefresh,
+    });
+    const isCurrent = provider === snap.activeProvider;
+    return {
+      provider,
+      defaultModel: PROVIDER_METADATA[provider].defaultModel,
+      activeModel: isCurrent ? snap.activeModel ?? null : null,
+      roleModels: isCurrent ? snap.roleModels : {},
+      source: discovery.source,
+      models: mergeCuratedAndDiscoveredModels(
+        provider,
+        discovery.discoveredIds
+      ),
+      discoveredAt: discovery.discoveredAt,
+    };
+  };
+
+  if (req.method === "GET" && url.pathname === "/api/settings") {
+    const snap = orchestrator.getSnapshot();
+    const providersCfg = orchestrator.getConfig().providers;
+    const configuredBinary =
+      providersCfg.antigravity?.binary ?? providersCfg.openai_oauth?.binary;
+    const jcodeAuth = await probeJcodeAuthStatus(
+      resolveJcodeBinary(configuredBinary)
+    );
+    sendJson(
+      req,
+      res,
+      200,
+      {
+        activeProvider: snap.activeProvider,
+        activeRuntime: snap.activeRuntime,
+        activeModel: snap.activeModel ?? null,
+        roleModels: snap.roleModels,
+        configuredKeys: secrets.listConfiguredKeys(),
+        jcodeAuth,
+        providers: providersCfg,
+      },
+      cors
+    );
+    return true;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/models") {
+    const forceRefresh = url.searchParams.get("refresh") === "1";
+    const snap = orchestrator.getSnapshot();
+    const catalogs = await Promise.all(
+      ALL_PROVIDER_IDS.map((providerId) =>
+        buildProviderCatalog(providerId, forceRefresh)
+      )
+    );
+    const providers = {} as Record<ProviderId, ProviderModelCatalog>;
+    for (const cat of catalogs) {
+      providers[cat.provider] = cat;
+    }
+    sendJson(
+      req,
+      res,
+      200,
+      {
+        activeProvider: snap.activeProvider,
+        activeRuntime: snap.activeRuntime,
+        activeModel: snap.activeModel ?? null,
+        roleModels: snap.roleModels,
+        providers,
+      },
+      cors
+    );
+    return true;
+  }
+
+  const providerModelsMatch = url.pathname.match(
+    /^\/api\/providers\/([^/]+)\/models$/
+  );
+  if (req.method === "GET" && providerModelsMatch) {
+    let rawProvider = "";
+    try {
+      rawProvider = decodeURIComponent(providerModelsMatch[1] ?? "");
+    } catch {
+      sendJson(req, res, 400, { error: "Invalid provider id" }, cors);
+      return true;
+    }
+    const parsedProvider = ProviderIdSchema.safeParse(rawProvider);
+    if (!parsedProvider.success) {
+      sendJson(req, res, 400, { error: "Invalid provider id" }, cors);
+      return true;
+    }
+    const forceRefresh = url.searchParams.get("refresh") === "1";
+    const snap = orchestrator.getSnapshot();
+    const catalog = await buildProviderCatalog(
+      parsedProvider.data,
+      forceRefresh
+    );
+    sendJson(
+      req,
+      res,
+      200,
+      {
+        ...catalog,
+        activeProvider: snap.activeProvider,
+        activeRuntime: snap.activeRuntime,
+      },
+      cors
+    );
+    return true;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/settings/secrets") {
+    const body = await readJsonBody(req);
+    const keyName = String(body["keyName"] ?? "");
+    const value = String(body["value"] ?? "");
+    if (!MANAGED_SECRET_KEY_SET.has(keyName)) {
+      sendJson(
+        req,
+        res,
+        400,
+        { error: `Unsupported secret key "${keyName}"` },
+        cors
+      );
+      return true;
+    }
+    secrets.setSecret(keyName, value);
+    modelDiscovery.clearCache();
+    sendJson(
+      req,
+      res,
+      200,
+      {
+        ok: true,
+        configuredKeys: secrets.listConfiguredKeys(),
+      },
+      cors
+    );
+    return true;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/provider") {
+    const body = await readJsonBody(req);
+    const parsedProvider = ProviderIdSchema.safeParse(body["provider"]);
+    if (!parsedProvider.success) {
+      sendJson(req, res, 400, { error: "Invalid provider id" }, cors);
+      return true;
+    }
+    let runtime: RuntimeKind | undefined;
+    if (body["runtime"] !== undefined && body["runtime"] !== null) {
+      const parsedRuntime = RuntimeKindSchema.safeParse(body["runtime"]);
+      if (!parsedRuntime.success) {
+        sendJson(req, res, 400, { error: "Invalid runtime kind" }, cors);
+        return true;
+      }
+      runtime = parsedRuntime.data;
+    }
+    let model: string | null | undefined;
+    if (body["model"] !== undefined) {
+      const modelCheck = validateModelString(body["model"]);
+      if (!modelCheck.ok) {
+        sendJson(req, res, 400, { error: modelCheck.error }, cors);
+        return true;
+      }
+      model = modelCheck.value;
+    }
+    let roleModels: Partial<Record<AgentRoleId, string | null>> | undefined;
+    if (body["roleModels"] !== undefined) {
+      if (!isPlainObject(body["roleModels"])) {
+        sendJson(req, res, 400, { error: "Invalid roleModels map" }, cors);
+        return true;
+      }
+      const parsedRoles = RoleModelOverridesSchema.safeParse(body["roleModels"]);
+      if (!parsedRoles.success) {
+        sendJson(req, res, 400, { error: "Invalid roleModels map" }, cors);
+        return true;
+      }
+      roleModels = parsedRoles.data;
+    }
+    try {
+      const event = orchestrator.setActiveProvider(
+        parsedProvider.data,
+        runtime,
+        model,
+        roleModels
+      );
+      sendJson(req, res, 200, { ok: true, event }, cors);
+    } catch (err) {
+      throw new HttpError(
+        400,
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+    return true;
+  }
+
+  if (
+    (req.method === "POST" || req.method === "PATCH") &&
+    (url.pathname === "/api/provider/models" ||
+      (req.method === "POST" && url.pathname === "/api/models"))
+  ) {
+    const body = await readJsonBody(req);
+    let model: string | null | undefined;
+    if (body["model"] !== undefined) {
+      const modelCheck = validateModelString(body["model"]);
+      if (!modelCheck.ok) {
+        sendJson(req, res, 400, { error: modelCheck.error }, cors);
+        return true;
+      }
+      model = modelCheck.value;
+    }
+
+    let roleModels: Partial<Record<AgentRoleId, string | null>> | undefined;
+    if (body["roleModels"] !== undefined) {
+      if (!isPlainObject(body["roleModels"])) {
+        sendJson(
+          req,
+          res,
+          400,
+          { error: "Invalid roleModels override map" },
+          cors
+        );
+        return true;
+      }
+      const parsedRoles = RoleModelOverridesSchema.safeParse(body["roleModels"]);
+      if (!parsedRoles.success) {
+        sendJson(
+          req,
+          res,
+          400,
+          { error: "Invalid roleModels override map" },
+          cors
+        );
+        return true;
+      }
+      roleModels = parsedRoles.data;
+    }
+
+    let resetRoles: boolean | undefined;
+    if (body["resetRoles"] !== undefined) {
+      if (typeof body["resetRoles"] !== "boolean") {
+        sendJson(req, res, 400, { error: "resetRoles must be a boolean" }, cors);
+        return true;
+      }
+      resetRoles = body["resetRoles"];
+    }
+
+    const event = orchestrator.setModelConfig({
+      model,
+      roleModels,
+      resetRoles,
+    });
+    const snap = orchestrator.getSnapshot();
+    sendJson(
+      req,
+      res,
+      200,
+      {
+        ok: true,
+        activeProvider: snap.activeProvider,
+        activeRuntime: snap.activeRuntime,
+        activeModel: snap.activeModel ?? null,
+        roleModels: snap.roleModels,
+        event,
+      },
+      cors
+    );
+    return true;
+  }
+
+  return false;
+}

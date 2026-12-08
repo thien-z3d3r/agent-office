@@ -34,7 +34,7 @@ import type {
 import {
   driveTicket as runTicketWorkflow,
   type StageRunnerContext,
-} from "./stage-runner.ts";
+} from "./stage-runner/index.ts";
 import { buildStandupSummaryEvent } from "./standup.ts";
 import {
   buildSyncedTaskTableRows,
@@ -55,6 +55,20 @@ export interface SubmitTicketInput {
   syncObsidian?: boolean;
 }
 
+function computeNextTicketCounter(tickets: Record<string, Ticket>): number {
+  let maxId = 0;
+  for (const id of Object.keys(tickets)) {
+    const match = id.match(/^T-(\d+)$/);
+    if (match?.[1]) {
+      const n = Number(match[1]);
+      if (Number.isFinite(n) && n > maxId) {
+        maxId = n;
+      }
+    }
+  }
+  return Math.max(maxId, Object.keys(tickets).length) + 1;
+}
+
 export class OfficeOrchestrator {
   private readonly config: OfficeConfig;
   private readonly store: EventStorePort;
@@ -71,6 +85,13 @@ export class OfficeOrchestrator {
       resolve: (approved: boolean) => void;
     }
   >();
+  private readonly activeTicketControllers = new Map<string, AbortController>();
+  private readonly slotWaiters: Array<{
+    resolve: (acquired: boolean) => void;
+    signal: AbortSignal;
+    onAbort: () => void;
+  }> = [];
+  private activeTicketSlots = 0;
   private state: OfficeStateSnapshot;
   private ticketCounter = 1;
 
@@ -111,7 +132,7 @@ export class OfficeOrchestrator {
     for (const ev of existing) {
       this.state = officeReducer(this.state, ev);
     }
-    this.ticketCounter = Object.keys(this.state.tickets).length + 1;
+    this.ticketCounter = computeNextTicketCounter(this.state.tickets);
     this.store.markInterruptedRunsOnStartup();
 
     if (
@@ -134,6 +155,67 @@ export class OfficeOrchestrator {
 
   getObsidianPort(): ObsidianPipelinePort | null {
     return this.obsidian;
+  }
+
+  private async acquireConcurrencySlot(signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) return false;
+    const limit = Math.max(1, this.config.limits.concurrency.total);
+    if (this.activeTicketSlots < limit && this.slotWaiters.length === 0) {
+      this.activeTicketSlots++;
+      return true;
+    }
+    return new Promise<boolean>((resolve) => {
+      const waiter = {
+        resolve,
+        signal,
+        onAbort: () => {
+          const idx = this.slotWaiters.indexOf(waiter);
+          if (idx >= 0) {
+            this.slotWaiters.splice(idx, 1);
+            resolve(false);
+          }
+        },
+      };
+      this.slotWaiters.push(waiter);
+      signal.addEventListener("abort", waiter.onAbort, { once: true });
+    });
+  }
+
+  private releaseConcurrencySlot(): void {
+    // Transfer slot directly to the next non-aborted waiter without decrementing to prevent oversubscription.
+    while (this.slotWaiters.length > 0) {
+      const next = this.slotWaiters.shift()!;
+      next.signal.removeEventListener("abort", next.onAbort);
+      if (!next.signal.aborted) {
+        next.resolve(true);
+        return;
+      }
+      next.resolve(false);
+    }
+    this.activeTicketSlots = Math.max(0, this.activeTicketSlots - 1);
+  }
+
+  cancelTicket(ticketId: string): boolean {
+    const controller = this.activeTicketControllers.get(ticketId);
+    if (!controller) return false;
+    controller.abort();
+    for (const [reqId, pending] of this.pendingApprovals) {
+      if (pending.ticketId === ticketId) {
+        this.pendingApprovals.delete(reqId);
+        pending.resolve(false);
+      }
+    }
+    return true;
+  }
+
+  shutdown(): void {
+    for (const controller of this.activeTicketControllers.values()) {
+      controller.abort();
+    }
+    for (const pending of this.pendingApprovals.values()) {
+      pending.resolve(false);
+    }
+    this.pendingApprovals.clear();
   }
 
   async recordCompoundLesson(input: {
@@ -178,7 +260,8 @@ export class OfficeOrchestrator {
     model?: string | null,
     roleModels?: Partial<Record<AgentRoleId, string | null>>
   ): AgentEvent {
-    const resolvedRuntime = runtime ?? PROVIDER_METADATA[provider].defaultRuntime;
+    const resolvedRuntime =
+      runtime ?? PROVIDER_METADATA[provider].defaultRuntime;
     validateRuntimeForProvider(provider, resolvedRuntime);
     const providerChanged = provider !== this.state.activeProvider;
     const normalizedModel =
@@ -314,6 +397,23 @@ export class OfficeOrchestrator {
     this.state = officeReducer(this.state, event);
     for (const sub of this.subscribers) {
       sub(event);
+    }
+  }
+
+  emitBatch(events: readonly AgentEvent[]): void {
+    if (events.length === 0) return;
+    if (this.store.appendBatch) {
+      this.store.appendBatch(events);
+    } else {
+      for (const ev of events) {
+        this.store.append(ev);
+      }
+    }
+    for (const ev of events) {
+      this.state = officeReducer(this.state, ev);
+      for (const sub of this.subscribers) {
+        sub(ev);
+      }
     }
   }
 
@@ -457,6 +557,7 @@ export class OfficeOrchestrator {
       profile: pipelineProfile,
       riskTier: input.riskTier,
       autonomyLevel: input.autonomyLevel,
+      ticketBudgetUsd: this.config.limits.ticketUsd,
       now,
     });
 
@@ -496,6 +597,7 @@ export class OfficeOrchestrator {
           };
         }
       } catch {
+        // Obsidian vault errors should not block ticket submission.
       }
     } else {
       ticket = {
@@ -505,28 +607,28 @@ export class OfficeOrchestrator {
       };
     }
 
-    this.emit({
-      id: crypto.randomUUID(),
-      ts: now,
-      t: "ticket.upsert",
-      ticket,
-    });
-
-    this.emit({
-      id: crypto.randomUUID(),
-      ts: now,
-      t: "pipeline.upsert",
-      pipeline: initialPipeline,
-    });
-
     const rows = this.buildTaskTableForTicket(ticket);
-    this.emit({
-      id: crypto.randomUUID(),
-      ts: now,
-      t: "task.table.set",
-      ticketId: ticket.id,
-      rows,
-    });
+    this.emitBatch([
+      {
+        id: crypto.randomUUID(),
+        ts: now,
+        t: "ticket.upsert",
+        ticket,
+      },
+      {
+        id: crypto.randomUUID(),
+        ts: now,
+        t: "pipeline.upsert",
+        pipeline: initialPipeline,
+      },
+      {
+        id: crypto.randomUUID(),
+        ts: now,
+        t: "task.table.set",
+        ticketId: ticket.id,
+        rows,
+      },
+    ]);
 
     const completion = this.driveTicket(
       ticket.id,
@@ -541,11 +643,23 @@ export class OfficeOrchestrator {
     mode: "scripted" | "live" = "scripted",
     autoApproveMerge: boolean = false
   ): Promise<Ticket> {
-    return runTicketWorkflow(
-      this.createStageRunnerContext(),
-      ticketId,
-      mode,
-      autoApproveMerge
-    );
+    const controller = new AbortController();
+    this.activeTicketControllers.set(ticketId, controller);
+    let acquired = false;
+    try {
+      acquired = await this.acquireConcurrencySlot(controller.signal);
+      return await runTicketWorkflow(
+        this.createStageRunnerContext(),
+        ticketId,
+        mode,
+        autoApproveMerge,
+        controller.signal
+      );
+    } finally {
+      this.activeTicketControllers.delete(ticketId);
+      if (acquired) {
+        this.releaseConcurrencySlot();
+      }
+    }
   }
 }

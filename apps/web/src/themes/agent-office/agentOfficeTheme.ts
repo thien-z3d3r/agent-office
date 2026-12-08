@@ -32,8 +32,8 @@ export const agentOfficeTheme = defineTheme({
     "--color-icon-primary": ["#18181b", "#f4f4f5"],
     "--color-icon-secondary": ["#52525b", "#a1a1aa"],
 
-    "--color-border": ["rgba(24, 24, 27, 0.10)", "rgba(255, 255, 255, 0.10)"],
-    "--color-border-emphasized": ["rgba(24, 24, 27, 0.22)", "rgba(255, 255, 255, 0.22)"],
+    "--color-border": ["rgba(24, 24, 27, 0.14)", "rgba(255, 255, 255, 0.14)"],
+    "--color-border-emphasized": ["#85858f", "#7c7c87"],
     "--color-neutral": ["rgba(24, 24, 27, 0.06)", "rgba(255, 255, 255, 0.08)"],
     "--color-overlay": ["rgba(9, 9, 11, 0.42)", "rgba(0, 0, 0, 0.65)"],
     "--color-overlay-hover": ["rgba(24, 24, 27, 0.045)", "rgba(255, 255, 255, 0.06)"],
