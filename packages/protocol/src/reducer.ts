@@ -8,6 +8,29 @@ import {
 
 const SMART_ZONE_MAX_PCT = 40;
 
+function canTaskRowBindAgent(
+  state: OfficeStateSnapshot,
+  prevAgent: AgentLiveState,
+  ticketId: string
+): boolean {
+  if (
+    prevAgent.currentTicketId === null ||
+    prevAgent.currentTicketId === ticketId
+  ) {
+    return true;
+  }
+  const prevTicket = state.tickets[prevAgent.currentTicketId];
+  const prevTicketActive = prevTicket
+    ? prevTicket.stage !== "Done" && prevTicket.stage !== "Escalated"
+    : prevAgent.status !== "idle" &&
+      prevAgent.status !== "done" &&
+      prevAgent.status !== "error";
+  const rowTicket = state.tickets[ticketId];
+  const rowTicketTerminal =
+    rowTicket?.stage === "Done" || rowTicket?.stage === "Escalated";
+  return !prevTicketActive && !rowTicketTerminal;
+}
+
 export function officeReducer(
   state: OfficeStateSnapshot,
   event: AgentEvent
@@ -17,6 +40,16 @@ export function officeReducer(
   switch (event.t) {
     case "agent.status": {
       const prev = state.agents[event.agentId];
+      const terminalStatus =
+        event.status === "idle" ||
+        event.status === "done" ||
+        event.status === "error";
+      const nextZone =
+        event.targetZone !== undefined
+          ? event.targetZone
+          : event.status === "idle"
+            ? null
+            : prev.targetZone;
       return {
         ...state,
         agents: {
@@ -26,7 +59,8 @@ export function officeReducer(
             status: event.status,
             detail: event.detail ?? prev.detail,
             currentTicketId: event.ticketId ?? prev.currentTicketId,
-            targetZone: event.targetZone ?? prev.targetZone,
+            targetZone: nextZone,
+            activeTool: terminalStatus ? null : prev.activeTool,
             streamBuffer: event.status === "thinking" ? "" : prev.streamBuffer,
           },
         },
@@ -69,13 +103,15 @@ export function officeReducer(
     }
     case "tool.end": {
       const prev = state.agents[event.agentId];
+      const nextActiveTool =
+        prev.activeTool?.callId === event.callId ? null : prev.activeTool;
       return {
         ...state,
         agents: {
           ...state.agents,
           [event.agentId]: {
             ...prev,
-            activeTool: null,
+            activeTool: nextActiveTool,
             detail: event.preview
               ? `${event.ok ? "[OK]" : "[ERR]"} ${event.preview.slice(0, 120)}`
               : prev.detail,
@@ -173,19 +209,35 @@ export function officeReducer(
         [mergedTicket.id]: mergedTicket,
       };
       let nextAgents: Record<AgentRoleId, AgentLiveState> | undefined;
-      if (mergedTicket.stage === "Done") {
+      let nextApprovals: typeof state.approvals | undefined;
+      if (mergedTicket.stage === "Done" || mergedTicket.stage === "Escalated") {
+        const isDone = mergedTicket.stage === "Done";
         for (const id of ALL_ROLE_IDS) {
           const ag = state.agents[id];
-          if (ag.currentTicketId === mergedTicket.id && ag.status === "handoff") {
+          if (
+            ag.currentTicketId === mergedTicket.id &&
+            (ag.status === "handoff" || ag.status === "waiting_approval")
+          ) {
             if (!nextAgents) {
               nextAgents = { ...state.agents };
             }
             nextAgents[id] = {
               ...ag,
-              status: "done",
+              status: isDone ? "done" : "error",
+              activeTool: null,
               targetZone: null,
-              detail: `Completed ${mergedTicket.id} task row`,
+              detail: isDone
+                ? `Completed ${mergedTicket.id} task row`
+                : `Escalated ${mergedTicket.id}`,
             };
+          }
+        }
+        for (const [reqId, req] of Object.entries(state.approvals)) {
+          if (req.ticketId === mergedTicket.id) {
+            if (!nextApprovals) {
+              nextApprovals = { ...state.approvals };
+            }
+            delete nextApprovals[reqId];
           }
         }
       }
@@ -193,6 +245,7 @@ export function officeReducer(
         ...state,
         tickets: nextTickets,
         agents: nextAgents ?? state.agents,
+        approvals: nextApprovals ?? state.approvals,
         eventCount,
       };
     }
@@ -325,22 +378,8 @@ export function officeReducer(
       for (const row of event.rows) {
         nextTaskTable[row.id] = row;
         const prevAgent = (nextAgents ?? state.agents)[row.role];
-        if (
-          prevAgent.currentTicketId !== null &&
-          prevAgent.currentTicketId !== row.ticketId
-        ) {
-          const prevTicket = state.tickets[prevAgent.currentTicketId];
-          const prevTicketActive = prevTicket
-            ? prevTicket.stage !== "Done" && prevTicket.stage !== "Escalated"
-            : prevAgent.status !== "idle" &&
-              prevAgent.status !== "done" &&
-              prevAgent.status !== "error";
-          const rowTicket = state.tickets[row.ticketId];
-          const rowTicketTerminal =
-            rowTicket?.stage === "Done" || rowTicket?.stage === "Escalated";
-          if (prevTicketActive || rowTicketTerminal) {
-            continue;
-          }
+        if (!canTaskRowBindAgent(state, prevAgent, row.ticketId)) {
+          continue;
         }
         if (!nextAgents) {
           nextAgents = { ...state.agents };
@@ -366,21 +405,28 @@ export function officeReducer(
     }
     case "task.row.updated": {
       const prevAgent = state.agents[event.row.role];
+      const shouldBindAgent = canTaskRowBindAgent(
+        state,
+        prevAgent,
+        event.row.ticketId
+      );
       return {
         ...state,
         taskTable: {
           ...state.taskTable,
           [event.row.id]: event.row,
         },
-        agents: {
-          ...state.agents,
-          [event.row.role]: {
-            ...prevAgent,
-            subAgentId: event.row.subAgentId,
-            model: event.row.model ?? prevAgent.model ?? null,
-            currentTicketId: event.row.ticketId,
-          },
-        },
+        agents: shouldBindAgent
+          ? {
+              ...state.agents,
+              [event.row.role]: {
+                ...prevAgent,
+                subAgentId: event.row.subAgentId,
+                model: event.row.model ?? prevAgent.model ?? null,
+                currentTicketId: event.row.ticketId,
+              },
+            }
+          : state.agents,
         eventCount,
       };
     }

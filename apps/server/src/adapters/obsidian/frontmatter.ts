@@ -5,9 +5,14 @@ export function splitFrontmatter(raw: string): {
   frontmatter: Record<string, unknown>;
   body: string;
 } {
-  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  const normalized = raw.replace(/^\uFEFF/, "");
+  const emptyMatch = normalized.match(/^---\r?\n---\r?\n?([\s\S]*)$/);
+  if (emptyMatch) {
+    return { frontmatter: {}, body: emptyMatch[1] ?? "" };
+  }
+  const match = normalized.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (!match) {
-    return { frontmatter: {}, body: raw };
+    return { frontmatter: {}, body: normalized };
   }
   try {
     const parsed = YAML.parse(match[1] ?? "");
@@ -17,7 +22,8 @@ export function splitFrontmatter(raw: string): {
         : {};
     return { frontmatter: fm, body: match[2] ?? "" };
   } catch {
-    return { frontmatter: {}, body: raw };
+    // Strip the broken frontmatter fence so updateRunNote never emits duplicate delimiters.
+    return { frontmatter: {}, body: match[2] ?? "" };
   }
 }
 

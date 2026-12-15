@@ -56,6 +56,15 @@ export class ConfettiSystem {
         vz: (Math.random() - 0.5) * 2.5,
         life: 2.2,
       });
+      this.dummy.position.set(
+        this.pieces[idx]!.x,
+        this.pieces[idx]!.y,
+        this.pieces[idx]!.z
+      );
+      this.dummy.rotation.set(0, 0, 0);
+      this.dummy.scale.set(1, 1, 1);
+      this.dummy.updateMatrix();
+      this.instanced.setMatrixAt(idx, this.dummy.matrix);
       this.instanced.setColorAt(
         idx,
         this.tmpColor.set(CONFETTI_COLORS[i % CONFETTI_COLORS.length]!)
@@ -63,13 +72,17 @@ export class ConfettiSystem {
     }
     this.instanced.count = this.pieces.length;
     this.instanced.visible = this.pieces.length > 0;
-    if (this.instanced.instanceColor) {
-      this.instanced.instanceColor.needsUpdate = true;
+    if (this.pieces.length > 0) {
+      this.instanced.instanceMatrix.needsUpdate = true;
+      if (this.instanced.instanceColor) {
+        this.instanced.instanceColor.needsUpdate = true;
+      }
     }
   }
 
-  update(dt: number) {
+  update(rawDt: number) {
     if (this.pieces.length === 0) return;
+    const dt = Number.isFinite(rawDt) ? Math.max(0, Math.min(rawDt, 0.1)) : 0;
 
     let colorChanged = false;
     for (let i = this.pieces.length - 1; i >= 0; i--) {

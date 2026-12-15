@@ -2,9 +2,45 @@ import {
   PROVIDER_DEFAULT_MODELS,
   resolveModelForRole as resolveProtocolModelForRole,
   type AgentRoleId,
+  type ModelAlias,
+  type ModelCatalogEntry,
   type ProviderId,
   type RuntimeKind,
 } from "@agent-office/protocol";
+
+export interface ModelAliasOption {
+  value: ModelAlias;
+  label: string;
+  description: string;
+}
+
+export const MODEL_ALIAS_OPTIONS: readonly ModelAliasOption[] = [
+  {
+    value: "auto:flagship",
+    label: "Auto: Flagship",
+    description: "Follows the top live flagship model",
+  },
+  {
+    value: "auto:coding",
+    label: "Auto: Coding",
+    description: "Follows the best live coding model",
+  },
+  {
+    value: "auto:reasoning",
+    label: "Auto: Reasoning",
+    description: "Follows the best live reasoning model",
+  },
+  {
+    value: "auto:balanced",
+    label: "Auto: Balanced",
+    description: "Follows the default balanced live model",
+  },
+  {
+    value: "auto:fast",
+    label: "Auto: Fast",
+    description: "Follows the fastest low-latency live model",
+  },
+];
 
 export type SettingsTab = "credentials" | "models";
 
@@ -152,6 +188,7 @@ export function resolveModelForRole(args: {
   activeModel?: string | null;
   roleModels?: Partial<Record<AgentRoleId, string | null>> | null;
   catalogDefault?: string | null;
+  catalogModels?: readonly ModelCatalogEntry[];
 }): string {
   return resolveProtocolModelForRole({
     provider: args.provider,
@@ -160,5 +197,6 @@ export function resolveModelForRole(args: {
     roleModels: args.roleModels,
     defaultModel:
       args.catalogDefault ?? PROVIDER_META_BY_ID[args.provider].defaultModel,
+    catalogModels: args.catalogModels,
   });
 }

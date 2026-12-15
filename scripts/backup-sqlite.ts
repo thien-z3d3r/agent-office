@@ -21,6 +21,7 @@ const dest = path.join(backupsDir, `office-${stamp}.sqlite3`);
 
 const db = new DatabaseSync(dbFile);
 try {
+  db.exec("PRAGMA busy_timeout = 5000;");
   // VACUUM INTO produces an atomic, WAL-consistent standalone snapshot without locking out readers.
   db.exec(`VACUUM INTO '${dest.replace(/'/g, "''")}';`);
 } finally {
@@ -28,3 +29,6 @@ try {
 }
 
 console.log(`Backed up SQLite database to ${dest}`);
+console.log(
+  "Note: Keep .office-data/.master-key (or OFFICE_MASTER_KEY) backed up separately to decrypt stored API keys."
+);

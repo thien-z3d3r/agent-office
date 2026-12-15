@@ -30,6 +30,26 @@ function extractCachedTokens(u: Record<string, unknown>): number | undefined {
   return Number.isFinite(n) && n >= 0 ? Math.round(n) : undefined;
 }
 
+function nonNegativeNum(val: unknown, fallback = 0): number {
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function formatToolValue(val: unknown, fallback: string): string {
+  if (typeof val === "string") return val;
+  if (val !== undefined && val !== null) {
+    if (typeof val === "object") {
+      try {
+        return JSON.stringify(val);
+      } catch {
+        return fallback;
+      }
+    }
+    return String(val);
+  }
+  return fallback;
+}
+
 export function parseJcodeNdjsonLineToEvents(
   rawLine: string,
   ctx: {
@@ -88,14 +108,15 @@ export function parseJcodeNdjsonLineToEvents(
     }
     if (parsed["usage"] !== undefined) {
       const u = parsed["usage"] as Record<string, unknown>;
-      const inTok = Number(u["input_tokens"] ?? u["inTok"] ?? 0);
-      const outTok = Number(u["output_tokens"] ?? u["outTok"] ?? 0);
+      const inTok = nonNegativeNum(u["input_tokens"] ?? u["inTok"], 0);
+      const outTok = nonNegativeNum(u["output_tokens"] ?? u["outTok"], 0);
       const cachedTok = extractCachedTokens(u);
-      const costUsd = Number(
+      const costUsd = nonNegativeNum(
         parsed["cost_usd"] ??
           u["cost_usd"] ??
           u["costUsd"] ??
-          (inTok + outTok) * 0.000003
+          (inTok + outTok) * 0.000003,
+        0
       );
       events.push({
         id: uid(),
@@ -164,8 +185,9 @@ export function parseJcodeNdjsonLineToEvents(
   ) {
     const toolName = String(parsed["tool"] ?? parsed["name"] ?? "bash");
     const callId = String(parsed["call_id"] ?? parsed["id"] ?? uid());
-    const summary = String(
-      parsed["summary"] ?? parsed["input"] ?? toolName
+    const summary = formatToolValue(
+      parsed["summary"] ?? parsed["input"],
+      toolName
     ).slice(0, 120);
     const status = mapToolToAgentStatus(toolName);
     events.push(
@@ -202,8 +224,9 @@ export function parseJcodeNdjsonLineToEvents(
     const hasError = parsed["error"] !== undefined && parsed["error"] !== null;
     const ok =
       !hasError && parsed["ok"] !== false && parsed["is_error"] !== true;
-    const preview = String(
-      parsed["preview"] ?? parsed["output"] ?? parsed["error"] ?? "completed"
+    const preview = formatToolValue(
+      parsed["preview"] ?? parsed["output"] ?? parsed["error"],
+      "completed"
     ).slice(0, 140);
     events.push({
       id: uid(),
@@ -219,11 +242,12 @@ export function parseJcodeNdjsonLineToEvents(
   } else if (evType === "usage" || parsed["usage"] !== undefined) {
     const u =
       (parsed["usage"] as Record<string, unknown> | undefined) ?? parsed;
-    const inTok = Number(u["input_tokens"] ?? u["inTok"] ?? 0);
-    const outTok = Number(u["output_tokens"] ?? u["outTok"] ?? 0);
+    const inTok = nonNegativeNum(u["input_tokens"] ?? u["inTok"], 0);
+    const outTok = nonNegativeNum(u["output_tokens"] ?? u["outTok"], 0);
     const cachedTok = extractCachedTokens(u);
-    const costUsd = Number(
-      u["cost_usd"] ?? u["costUsd"] ?? (inTok + outTok) * 0.000003
+    const costUsd = nonNegativeNum(
+      u["cost_usd"] ?? u["costUsd"] ?? (inTok + outTok) * 0.000003,
+      0
     );
     events.push({
       id: uid(),

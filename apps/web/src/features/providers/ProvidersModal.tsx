@@ -328,14 +328,24 @@ const ProvidersModalContent: React.FC<{ onClose: () => void }> = ({
                   value={activeRuntime}
                   isDisabled={switchingProvider}
                   description={
-                    activeMeta.compatibleRuntimes.length === 1
-                      ? "OAuth providers require local jcode runtime."
-                      : undefined
+                    activeRuntime === "jcode"
+                      ? "jcode enforces its own CLI tool policy outside Agent Office inline approvals."
+                      : activeMeta.compatibleRuntimes.length === 1
+                        ? "OAuth providers require local jcode runtime."
+                        : undefined
                   }
                   options={runtimeOptions}
                   onChange={(val) => void handleRuntimeChange(val as RuntimeKind)}
                 />
               </div>
+
+              {activeRuntime === "jcode" && (
+                <Banner
+                  status="info"
+                  title="External jcode policy boundary"
+                  description="jcode executes tools inside its local CLI sandbox rather than triggering Agent Office inline approval dialogs. Switch an API-key provider to ai-sdk for per-command Director approvals."
+                />
+              )}
 
               <Card variant="muted" padding={3}>
                 <HStack gap={3} vAlign="center" hAlign="between" wrap="wrap">

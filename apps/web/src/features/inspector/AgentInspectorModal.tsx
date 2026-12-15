@@ -45,6 +45,9 @@ const AgentInspectorModalContent: React.FC<{ onClose: () => void }> = ({
     (s) =>
       s.modelCatalogByProvider[s.snapshot.activeProvider]?.defaultModel ?? null
   );
+  const catalogModels = useOfficeStore(
+    (s) => s.modelCatalogByProvider[s.snapshot.activeProvider]?.models
+  );
   const selectedAgentLive = useOfficeStore(
     (s) => s.snapshot.agents[s.selectedRoleId]
   );
@@ -91,6 +94,7 @@ const AgentInspectorModalContent: React.FC<{ onClose: () => void }> = ({
       ? { [selectedRole.id]: roleModelOverride }
       : null,
     catalogDefault,
+    catalogModels,
   });
 
   const terminalText =

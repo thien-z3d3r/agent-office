@@ -12,12 +12,12 @@ The repository is an npm workspace monorepo. Backend hexagonal boundaries (`doma
 |---|---|---|
 | `packages/protocol/src/` | Shared contract | Modular Zod schemas (`schemas/{common,ticket,pipeline,config,events}.ts`), shared constants (`constants/{roles,providers,pipeline}.ts`), initial snapshot builder (`state.ts`), and pure event reducer (`reducer.ts`) covering all `AgentEvent` variants, `Ticket`, `TaskTableRow`, `PipelineRunState`, `Obsidian*` DTOs, and `OfficeConfig`. |
 | `apps/server/src/domain/` | Domain | Ticket state machine (`ticket-machine.ts`), shell command policy (`command-policy.ts`), provider registry (`providers.ts`), curated model catalog (`model-catalog.ts`), pipeline heuristics (`pipeline.ts`), and role tool rules (`roles.ts`). Pure TypeScript with zero Node I/O imports. |
-| `apps/server/src/ports/` | Ports | Split interfaces for `AgentRuntimePort` (`runtime.ts`), `EventStorePort` / `SecretStorePort` (`event-store.ts`), `WorkspacePort` (`worktree.ts`), `ModelDiscoveryPort` (`model-discovery.ts`), and `ObsidianPipelinePort` (`obsidian.ts`). |
+| `apps/server/src/ports/` | Ports | Split interfaces for `AgentRuntimePort` (`runtime.ts`), `EventStorePort` / `SecretStorePort` (`event-store.ts`), `WorkspacePort` (`worktree.ts`), `ModelDiscoveryPort` / `ModelMetadataPort` / `ModelCatalogCachePort` (`model-discovery.ts`), `OAuthWatcherPort` (`oauth.ts`), and `ObsidianPipelinePort` (`obsidian.ts`). |
 | `apps/server/src/config/` | Config | `load-config.ts` loads `office.config.yaml`, expands `~` paths, resolves the `jcode` binary, manages the per-machine `0600` `.office-data/.master-key`, and bootstraps the isolated standalone `.office-data/sandbox-repo`. |
-| `apps/server/src/application/` | Application | `OfficeOrchestrator` (`orchestrator.ts` with concurrency semaphore, ticket cancellation, and batched commits), `TaskTable` builder (`task-table.ts`), modular stage runner (`stage-runner/{types,context,prompts,run-stage,drive-ticket}.ts`), and standup flow (`standup.ts`). |
-| `apps/server/src/adapters/` | Adapters | `SQLiteOfficeStore` (`node:sqlite` WAL mode, `busy_timeout = 5000`, secondary indexes, transactional `appendBatch`, `checkpointAndClose`, AES-256-GCM secrets), `GitWorktreeAdapter` (standalone repo guard + non-mutating `getDiff`), async cached `ObsidianVaultPipelineAdapter`, modular HTTP/WS server (`http/{server,ws-hub,static-files,http-utils}.ts`, `http/routes/{system,tickets,providers,obsidian}.ts`), live model discovery (`runtimes/model-discovery.ts`), and runtime adapters (`scripted`, `jcode/*`, `ai-sdk/*`, `claude-agent-sdk`, `codex-sdk`). |
-| `apps/web/src/scene/` | 3D scene | `OfficeCanvas.tsx` (on-demand WebGL loop, adaptive frame pacing, deferred laptop throttle wake timer, movement-gated shadows), `toon.ts`, `toon-outline.ts`, modular actors under `actors/` (`worker-pool.ts`, `worker-stance.ts`, `laptop-pool.ts`, `office-dog.ts`, `confetti.ts`), `models.ts`, `nav-and-intent.ts`, and room builders under `world/`. |
-| `apps/web/src/features/` | 2D HUD | Feature-grouped React modules (`hud/`, `drawer/`, `activity/`, `approvals/`, `pipeline/`, `inspector/`, `dispatch/`, `providers/`, `command-palette/`) plus `shared/ui/` (`ModalDialog`, `RingGauge`) and `types/ui.ts`. |
+| `apps/server/src/application/` | Application | `OfficeOrchestrator` (`orchestrator.ts` with concurrency semaphore, ticket cancellation, and batched commits), `ModelSyncService` (`model-sync-service.ts` with SWR polling, SQLite warm-start, OAuth/secret triggers, and drift detection), `TaskTable` builder (`task-table.ts`), modular stage runner (`stage-runner/{types,context,prompts,run-stage,drive-ticket}.ts`), and standup flow (`standup.ts`). |
+| `apps/server/src/adapters/` | Adapters | `SQLiteOfficeStore` (`node:sqlite` WAL mode, `busy_timeout = 5000`, secondary indexes, model/metadata caches, transactional `appendBatch`, `checkpointAndClose`, AES-256-GCM secrets), `GitWorktreeAdapter` (standalone repo guard, merge mutex, process-tree cleanup, symlink containment), async cached `ObsidianVaultPipelineAdapter`, modular HTTP/WS server (`http/{server,ws-hub,static-files,http-utils}.ts`, `http/routes/{system,tickets,providers,obsidian}.ts`), live model discovery (`runtimes/{model-discovery,model-metadata-registry}.ts`), and runtime adapters (`scripted`, `jcode/*`, `ai-sdk/*`). |
+| `apps/web/src/scene/` | 3D scene | `OfficeCanvas.tsx` (on-demand WebGL loop, A* pathing over `36x26` grid, adaptive frame pacing, deferred laptop throttle wake timer, movement-gated shadows), `toon.ts`, `toon-outline.ts`, modular actors under `actors/` (`worker-pool.ts`, `worker-stance.ts`, `laptop-pool.ts`, `office-dog.ts`, `confetti.ts`), `models.ts`, `nav-and-intent.ts`, and room builders under `world/`. |
+| `apps/web/src/features/` | 2D HUD | Feature-grouped React modules (`hud/`, `drawer/`, `activity/`, `approvals/`, `pipeline/`, `inspector/`, `dispatch/`, `providers/`, `command-palette/`) plus `shared/ui/` (`ModalDialog`, `RingGauge`, `ErrorBoundary`) and `types/ui.ts`. |
 | `apps/web/src/styles/` | Styles | Modular cascade-layered stylesheets (`index.css`, `tokens.css`, `layout.css`, `topbar.css`, `drawer.css`, `pipeline.css`, `modals.css`, `responsive.css`, `fonts.css`). |
 | `apps/web/src/themes/agent-office/` | Theme | Standalone `agent-office` Astryx theme (`agentOfficeTheme.ts`) compiled into `agent-office.css` and `agent-office.js`, paired with Latin-only `Figtree` and `JetBrains Mono` fonts. |
 | `apps/web/src/store/` | Client state | Zustand store (`office-store.ts` with 56 ms streaming batching, event ID deduplication, `limits` sync, and `Low GPU` persistence), shared selectors (`selectors.ts`), WebSocket/REST client (`office-transport.ts`), provider catalog helpers (`provider-catalog.ts`), and default roles (`default-roles.ts`). |
@@ -58,12 +58,13 @@ Selecting `Loft` shifts the camera to the tripod telescope in the Director Loft 
 
 ![Director loft telescope view](docs/screenshots/05-loft-telescope.png)
 
-### Providers, credentials, and model catalog
+### Providers, credentials, and real-time model sync
 
 The settings modal (`Providers, Models & Credentials`) splits into two tabs:
 
-- Credentials & Runtime picks the active provider and execution runtime, probes `jcode` OAuth status or encrypted SQLite API keys, summarizes the active default model, and tucks inactive providers into a collapsible section.
-- Model Catalog lists curated and live-discovered models (`GET /api/providers/:id/models`), sets a provider default or custom model ID, configures per-role overrides across all 8 roles, and offers a one-click reset back to the provider default.
+- Credentials & Runtime picks the active provider and execution runtime (`ai-sdk` or `jcode`), probes `jcode` OAuth status or encrypted SQLite API keys, summarizes the active default model, and notes when `jcode` CLI runs outside Agent Office's inline command approval hook.
+- Model Catalog shows live sync health (`ok`, `auth_missing`, `auth_expired`, `cli_missing`, `rate_limited`, `network_error`), triggers immediate sync (`POST /api/providers/:id/models/sync`), updates in real time over WebSocket (`models.updated` and `auth.updated` when API secrets change or `~/.jcode` OAuth files update), warns on unavailable pinned models, supports dynamic `auto:<tier>` aliases (`auto:flagship`, `auto:coding`, `auto:balanced`, `auto:fast`, `auto:reasoning`), and configures per-role overrides across all 8 roles.
+- Metadata enrichment fetches upstream capabilities, context/output limits, and pricing from `models.dev` with `ETag` caching in SQLite (`metadata_cache`) while preserving `source: "live"` provider truth first.
 
 ![Providers and OAuth settings dialog](docs/screenshots/06-providers-oauth.png)
 
@@ -87,7 +88,7 @@ Switching Day and Night modes updates the Astryx theme tokens (`mode="light"` / 
 
 ### Prerequisites
 
-- Node.js `>= 22.6` (built-in `node:sqlite` and native TypeScript execution)
+- Node.js `>= 22.18.0` (built-in `node:sqlite`, `--experimental-strip-types`, and native TypeScript execution)
 - npm `>= 10` and Git `>= 2.30`
 - Optional: `jcode` CLI (`jcode -p antigravity` or `jcode -p openai`) for OAuth-backed live runs
 - Optional: Blender `>= 4.0` if you regenerate `.glb` files from `assets/scripts/*.py`
@@ -118,9 +119,10 @@ npm run dev:web
 | `GET /api/health` | Returns `{ ok: true, office: string }`. |
 | `GET /api/state` | Returns `{ state: OfficeStateSnapshot, roles: RoleConfig[], limits: OfficeLimits }`. |
 | `GET /api/settings` | Returns active provider, runtime, model, `roleModels`, boolean flags for stored API keys (`configuredKeys`), and `jcode` OAuth status (`jcodeAuth`). Never exposes raw secrets. |
-| `GET /api/models` | Returns curated or live-discovered catalogs (`source: "curated" \| "live"`) for all 6 providers plus active default model and `roleModels` (`?refresh=1` bypasses cache). |
+| `GET /api/models` | Returns curated or live-discovered catalogs (`source: "curated" \| "live"`) with sync status, metadata limits, pricing, and pinned drift warnings (`?refresh=1` bypasses cache). |
 | `GET /api/providers/:id/models` | Returns `ProviderModelCatalog` for one provider (`?refresh=1` optional). |
-| `POST /api/settings/secrets` | Encrypts and saves `{ keyName, value }` in SQLite (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `KIMI_API_KEY`, `GEMINI_API_KEY`) and clears the model discovery cache. |
+| `POST /api/providers/:id/models/sync` | Force-refreshes a single provider catalog and broadcasts `models.updated` over `/ws`. |
+| `POST /api/settings/secrets` | Encrypts and saves `{ keyName, value }` in SQLite (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `KIMI_API_KEY`, `GEMINI_API_KEY`) and triggers immediate model and auth sync. |
 | `POST /api/provider` | Switches the active provider (`{ provider, runtime?, model?, roleModels? }`), emits `provider.changed`, and resyncs active Task Table rows. |
 | `POST /api/provider/models` | Updates the active provider default model, partial `roleModels`, or `resetRoles` (`PATCH /api/provider/models` and `POST /api/models` also work) and emits `provider.changed`. |
 | `POST /api/tickets` | Validates payload against `CreateTicketRequestSchema` and dispatches a ticket (`{ title, description, size, authorRole, mode, pipelineProfile?, riskTier?, autonomyLevel?, syncObsidian?, autoApproveMerge? }`). |
@@ -130,7 +132,7 @@ npm run dev:web
 | `GET /api/pipeline/status` | Returns Obsidian vault status, KPIs (null when unmeasured), active pipelines, and compound lessons. |
 | `GET /api/pipeline/canvas` | Parses and returns the configured Obsidian `.canvas` graph (`?profile=cloud\|local`). |
 | `POST /api/pipeline/lessons` | Records a Stage 9 compound lesson in live state and syncs it to Obsidian `Compound Lessons.md`. |
-| `WS /ws` | Sends `{ type: "snapshot", state, roles, limits }` on connect, followed by `{ type: "event", event: AgentEvent }` messages. |
+| `WS /ws` | Sends `{ type: "snapshot", state, roles, limits }` on connect, followed by `{ type: "event", event: AgentEvent }`, `{ type: "models.updated", catalog }`, and `{ type: "auth.updated", jcodeAuth }` messages. |
 
 ## Configuration
 
@@ -156,6 +158,8 @@ Startup defaults live in `office.config.yaml` and are validated against `OfficeC
 | `OFFICE_ACCESS_TOKEN` | Bearer token checked on HTTP and `/ws` requests whenever set (required when `HOST` is non-loopback). | Unset on loopback |
 | `OFFICE_MASTER_KEY` | Passphrase passed to `crypto.scryptSync` to derive the 32-byte AES-256-GCM key for SQLite secrets. | Auto-generated per-machine `0600` key in `.office-data/.master-key` |
 | `OFFICE_ALLOWED_ORIGIN` | Optional comma-separated list of explicit CORS/WebSocket origins allowed alongside loopback origins. | Loopback only |
+| `OFFICE_ALLOW_INSECURE_BASE_URL` | Set to `1` to allow private/loopback or `http://` custom `baseUrl` targets (disabled by default to block SSRF). | Unset (`https://` public hosts only) |
+| `OFFICE_DISABLE_REMOTE_METADATA` | Set to `1` to disable remote `models.dev` metadata fetches and rely on cached SQLite metadata only. | Unset (enabled with ETag caching) |
 | `OBSIDIAN_WORKFLOW_DIR` | Overrides `obsidian.workflowDir` in `office.config.yaml` (`~` expanded automatically). | Configured YAML path |
 
 ### 3D asset checks and export

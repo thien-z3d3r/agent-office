@@ -47,6 +47,53 @@ function shouldLinkAuthEntry(name: string): boolean {
   return WORKER_AUTH_SYMLINK_PATTERNS.some((re) => re.test(name));
 }
 
+function linkOrCopyAuthEntry(src: string, dst: string): void {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(src);
+  } catch {
+    return;
+  }
+
+  if (stat.isDirectory()) {
+    if (fs.existsSync(dst)) return;
+    try {
+      fs.symlinkSync(
+        src,
+        dst,
+        process.platform === "win32" ? "junction" : "dir"
+      );
+    } catch {
+      // Ignore unsupported directory links.
+    }
+    return;
+  }
+
+  if (!fs.existsSync(dst)) {
+    try {
+      fs.symlinkSync(src, dst);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EPERM" && code !== "EACCES") return;
+    }
+  }
+
+  // On unprivileged Windows where file symlinks raise EPERM, keep a copied auth file synced by mtime.
+  try {
+    const dstStat = fs.lstatSync(dst);
+    if (dstStat.isSymbolicLink() || dstStat.mtimeMs >= stat.mtimeMs) return;
+  } catch {
+    // Destination does not exist yet.
+  }
+  try {
+    fs.copyFileSync(src, dst);
+    fs.utimesSync(dst, stat.atime, stat.mtime);
+  } catch {
+    // Ignore copy races on locked auth files.
+  }
+}
+
 export function ensureSlimWorkerJcodeHome(
   sourceHomeDir: string = process.env["JCODE_HOME"]?.trim() ||
     path.join(os.homedir(), ".jcode"),
@@ -54,13 +101,15 @@ export function ensureSlimWorkerJcodeHome(
     path.join(
       os.tmpdir(),
       `agent-office-jcode-home-${typeof process.getuid === "function" ? process.getuid() : "user"}`
-    )
+    ),
+  force = false
 ): string | null {
   try {
     const resolvedTarget = path.resolve(targetHomeDir);
     const resolvedSource = path.resolve(sourceHomeDir);
     const now = Date.now();
     if (
+      !force &&
       cachedWorkerHome &&
       cachedWorkerHome.dir === resolvedTarget &&
       now - cachedWorkerHome.syncedAt < WORKER_HOME_SYNC_TTL_MS &&
@@ -89,15 +138,10 @@ export function ensureSlimWorkerJcodeHome(
     if (resolvedSource !== resolvedTarget && fs.existsSync(resolvedSource)) {
       for (const entry of fs.readdirSync(resolvedSource)) {
         if (!shouldLinkAuthEntry(entry)) continue;
-        const src = path.join(resolvedSource, entry);
-        const dst = path.join(resolvedTarget, entry);
-        try {
-          if (!fs.existsSync(dst)) {
-            fs.symlinkSync(src, dst);
-          }
-        } catch {
-          // Ignore symlink races or unsupported filesystem entries.
-        }
+        linkOrCopyAuthEntry(
+          path.join(resolvedSource, entry),
+          path.join(resolvedTarget, entry)
+        );
       }
     }
 

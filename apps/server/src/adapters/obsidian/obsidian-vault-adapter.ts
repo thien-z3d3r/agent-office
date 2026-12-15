@@ -70,6 +70,27 @@ async function statMtimeMs(p: string): Promise<number> {
   }
 }
 
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let cursor = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      results[idx] = await worker(items[idx]!);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+function sanitizeInlineMarkdown(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").trim();
+}
+
 export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
   private readonly workflowDir: string | null;
   private readonly runFileById = new Map<string, string>();
@@ -83,6 +104,7 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
     { expiresAt: number; mtimeMs: number; value: ObsidianCanvasGraph | null }
   >();
   private createQueue: Promise<unknown> = Promise.resolve();
+  private writeQueue: Promise<unknown> = Promise.resolve();
 
   constructor(workflowDir?: string | null) {
     const raw =
@@ -129,14 +151,21 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
       "01 - Full AI Agent Workflow.md"
     );
 
-    const [runsMtime, lessonsMtime, canvasesMtime, modulesMtime] =
+    const [runsMtime, lessonsMtime, canvasesMtime, modulesMtime, workflowMtime, runEntries] =
       await Promise.all([
         statMtimeMs(runsDir),
         statMtimeMs(lessonsFile),
         statMtimeMs(canvasesDir),
         statMtimeMs(modulesDir),
+        statMtimeMs(workflowDoc),
+        fsp.readdir(runsDir).catch(() => [] as string[]),
       ]);
-    const stamp = `${runsMtime}:${lessonsMtime}:${canvasesMtime}:${modulesMtime}`;
+    const mdRunFiles = runEntries.filter((f) => f.endsWith(".md"));
+    const runMtimes = await mapWithConcurrency(mdRunFiles, 16, (file) =>
+      statMtimeMs(path.join(runsDir, file))
+    );
+    const maxRunMtime = runMtimes.reduce((max, t) => (t > max ? t : max), 0);
+    const stamp = `${runsMtime}:${lessonsMtime}:${canvasesMtime}:${modulesMtime}:${workflowMtime}:${maxRunMtime}`;
     const now = Date.now();
     if (
       this.statusCache &&
@@ -146,12 +175,11 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
       return this.statusCache.value;
     }
 
-    const [workflowRaw, canvasEntries, moduleEntries, runEntries, lessonsRaw] =
+    const [workflowRaw, canvasEntries, moduleEntries, lessonsRaw] =
       await Promise.all([
         fsp.readFile(workflowDoc, "utf8").catch(() => null),
         fsp.readdir(canvasesDir).catch(() => [] as string[]),
         fsp.readdir(modulesDir).catch(() => [] as string[]),
-        fsp.readdir(runsDir).catch(() => [] as string[]),
         fsp.readFile(lessonsFile, "utf8").catch(() => null),
       ]);
 
@@ -166,9 +194,10 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
     const canvasCount = canvasEntries.filter((f) => f.endsWith(".canvas")).length;
     const moduleCount = moduleEntries.filter((f) => f.endsWith(".md")).length;
 
-    const mdRunFiles = runEntries.filter((f) => f.endsWith(".md"));
-    const parsedRuns = await Promise.all(
-      mdRunFiles.map(async (file): Promise<ObsidianRunSummary | null> => {
+    const parsedRuns = await mapWithConcurrency(
+      mdRunFiles,
+      16,
+      async (file): Promise<ObsidianRunSummary | null> => {
         const abs = path.join(runsDir, file);
         try {
           const { frontmatter } = splitFrontmatter(
@@ -204,7 +233,7 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
         } catch {
           return null;
         }
-      })
+      }
     );
 
     const runs = parsedRuns.filter(
@@ -442,7 +471,19 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
     return null;
   }
 
-  async updateRunNote(
+  updateRunNote(
+    runId: string,
+    updates: UpdateObsidianRunInput,
+    appendMarkdown?: string
+  ): Promise<boolean> {
+    const task = this.writeQueue.then(() =>
+      this.updateRunNoteSerialized(runId, updates, appendMarkdown)
+    );
+    this.writeQueue = task.catch(() => undefined);
+    return task;
+  }
+
+  private async updateRunNoteSerialized(
     runId: string,
     updates: UpdateObsidianRunInput,
     appendMarkdown?: string
@@ -452,7 +493,9 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
     if (!absPath || !(await pathExists(absPath))) {
       const runsDir = this.resolveRunsDir()!;
       const files = await fsp.readdir(runsDir).catch(() => [] as string[]);
-      const match = files.find((f) => f.startsWith(runId) && f.endsWith(".md"));
+      const match = files.find(
+        (f) => f === `${runId}.md` || f.startsWith(`${runId} - `)
+      );
       if (match) {
         absPath = path.join(runsDir, match);
         this.runFileById.set(runId, absPath);
@@ -507,14 +550,27 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
     return true;
   }
 
-  async appendCompoundLesson(input: {
+  appendCompoundLesson(input: {
+    lesson: string;
+    category: string;
+    runId?: string;
+  }): Promise<boolean> {
+    const task = this.writeQueue.then(() =>
+      this.appendCompoundLessonSerialized(input)
+    );
+    this.writeQueue = task.catch(() => undefined);
+    return task;
+  }
+
+  private async appendCompoundLessonSerialized(input: {
     lesson: string;
     category: string;
     runId?: string;
   }): Promise<boolean> {
     if (!this.workflowDir || !(await this.isConnected())) return false;
-    const lessonText = input.lesson.trim();
+    const lessonText = sanitizeInlineMarkdown(input.lesson);
     if (!lessonText) return false;
+    const categoryText = sanitizeInlineMarkdown(input.category) || "rule";
 
     const lessonsFile = path.join(this.workflowDir, "Compound Lessons.md");
     const today = todayIsoDate();
@@ -534,8 +590,8 @@ export class ObsidianVaultPipelineAdapter implements ObsidianPipelinePort {
       await fsp.writeFile(lessonsFile, header, "utf8");
     }
 
-    const suffix = input.runId ? ` (${input.runId})` : "";
-    const entry = `- [${today}] **${input.category}**: ${lessonText}${suffix}\n`;
+    const suffix = input.runId ? ` (${sanitizeInlineMarkdown(input.runId)})` : "";
+    const entry = `- [${today}] **${categoryText}**: ${lessonText}${suffix}\n`;
     await fsp.appendFile(lessonsFile, entry, "utf8");
     this.invalidateStatusCache();
     return true;

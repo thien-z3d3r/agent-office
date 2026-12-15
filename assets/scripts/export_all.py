@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""
-Headless Blender 5.x script to generate and export low-poly stylized 3D assets:
-1. office_kit.glb (8 role zones, desks, whiteboard, kanban wall, QA device wall, server rack, meeting table, lounge, director desk)
-2. character_base.glb (low-poly character hierarchy with 11 named animation clips:
-   Idle, Walk, Walk_Carry, Sit_Idle, Sit_Type, Read, Type_Standing, Raise_Hand, Cheer, Defeated, Drink)
-
-Usage:
-  blender --background --python assets/scripts/export_all.py
-"""
 
 import bpy
 import math
@@ -71,35 +62,30 @@ def build_office_kit():
     mat_rack = make_material("RackMat", (0.10, 0.12, 0.16, 1.0), metallic=0.7, roughness=0.3)
     mat_accent = make_material("AccentMat", (0.39, 0.40, 0.95, 1.0), roughness=0.4)
 
-    # Main floor & low perimeter walls
-    add_box("Office_Floor", (24.0, 18.0, 0.2), (0.0, 0.0, -0.1), mat_floor)
-    add_box("Wall_North", (24.0, 0.3, 2.6), (0.0, -9.0, 1.3), mat_wall)
-    add_box("Wall_West", (0.3, 18.0, 2.6), (-12.0, 0.0, 1.3), mat_wall)
-    add_box("Wall_East", (0.3, 18.0, 2.6), (12.0, 0.0, 1.3), mat_wall)
+    add_box("Office_Floor", (36.0, 26.0, 0.2), (0.0, 0.0, -0.1), mat_floor)
+    add_box("Wall_North", (36.0, 0.3, 2.6), (0.0, -13.0, 1.3), mat_wall)
+    add_box("Wall_West", (0.3, 26.0, 2.6), (-18.0, 0.0, 1.3), mat_wall)
+    add_box("Wall_East", (0.3, 26.0, 2.6), (18.0, 0.0, 1.3), mat_wall)
 
-    # Kanban Wall & Planning Whiteboard on North Wall
-    add_box("Kanban_Wall", (6.5, 0.15, 1.8), (0.0, -8.75, 1.4), mat_whiteboard)
-    add_box("Whiteboard_PM", (3.6, 0.15, 1.6), (-5.5, -8.75, 1.4), mat_whiteboard)
+    add_box("Kanban_Wall", (6.5, 0.15, 1.8), (0.0, -12.75, 1.4), mat_whiteboard)
+    add_box("Whiteboard_PM", (3.6, 0.15, 1.6), (-6.0, -12.75, 1.4), mat_whiteboard)
 
-    # QA Device Wall & DevOps Server Rack
-    add_box("Device_Wall_QA", (3.2, 0.25, 1.7), (5.5, -8.7, 1.35), mat_screen)
-    add_box("Server_Rack_DevOps", (1.4, 1.2, 2.2), (9.8, -6.8, 1.1), mat_rack)
+    add_box("Device_Wall_QA", (3.2, 0.25, 1.7), (6.0, -12.7, 1.35), mat_screen)
+    add_box("Server_Rack_DevOps", (1.4, 1.2, 2.2), (14.0, -10.8, 1.1), mat_rack)
 
-    # Meeting Room Table & Lounge Coffee Bar
-    add_box("Meeting_Table", (3.4, 1.8, 0.75), (0.0, 1.5, 0.375), mat_desk)
-    add_box("Coffee_Bar_Lounge", (2.8, 1.0, 0.9), (-9.2, 6.2, 0.45), mat_accent)
-    add_box("Director_Desk", (2.4, 1.1, 0.78), (0.0, 7.2, 0.39), mat_accent)
+    add_box("Meeting_Table", (4.2, 1.7, 0.76), (13.7, 10.5, 0.38), mat_desk)
+    add_box("Coffee_Bar_Lounge", (2.8, 1.0, 0.9), (-14.5, 11.8, 0.45), mat_accent)
+    add_box("Director_Desk", (2.4, 1.1, 0.78), (4.5, 9.5, 0.39), mat_accent)
 
-    # 8 Role Desks
     role_desks = [
-        ("Desk_em", (-8.5, -5.5)),
-        ("Desk_pm", (-5.5, -5.5)),
-        ("Desk_tl", (-2.5, -5.5)),
-        ("Desk_fe", (-5.5, -0.8)),
-        ("Desk_be", (-2.5, -0.8)),
-        ("Desk_qa", (5.5, -5.5)),
-        ("Desk_reviewer", (4.5, -0.8)),
-        ("Desk_devops", (8.5, -3.5)),
+        ("Desk_em", (-11.6, -4.55)),
+        ("Desk_pm", (-9.4, -4.55)),
+        ("Desk_tl", (-11.6, -3.45)),
+        ("Desk_fe", (-9.4, -3.45)),
+        ("Desk_be", (-2.6, -4.55)),
+        ("Desk_qa", (-0.4, -4.55)),
+        ("Desk_reviewer", (-2.6, -3.45)),
+        ("Desk_devops", (-0.4, -3.45)),
     ]
     for name, (x, y) in role_desks:
         add_box(name, (1.8, 0.9, 0.74), (x, y, 0.37), mat_desk)
@@ -171,7 +157,7 @@ def build_character_base():
                 hips.location.z = 0.65 + (0.03 if frame_idx == 1 else 0.0)
             elif clip_name in ("Walk", "Walk_Carry"):
                 hips.location.z = 0.65 + (0.06 if frame_idx == 1 else 0.0)
-                hips.rotation_euler.z = 0.12 if frame_idx == 1 else -0.12 if frame_idx == 0 else 0.12
+                hips.rotation_euler.z = 0.12 if frame_idx == 1 else -0.12
             elif clip_name in ("Sit_Idle", "Sit_Type"):
                 hips.location.z = 0.48 + (0.02 if frame_idx == 1 else 0.0)
             elif clip_name == "Read":

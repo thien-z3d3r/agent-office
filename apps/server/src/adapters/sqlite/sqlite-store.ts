@@ -8,7 +8,11 @@ import {
   type Ticket,
 } from "@agent-office/protocol";
 import { MANAGED_SECRET_KEYS } from "../../domain/providers.ts";
-import type { EventStorePort, SecretStorePort } from "../../ports/index.ts";
+import type {
+  EventStorePort,
+  InterruptedStageRun,
+  SecretStorePort,
+} from "../../ports/index.ts";
 
 export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
   private readonly db: DatabaseSync;
@@ -27,6 +31,11 @@ export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
   private stmtSetSecret!: StatementSync;
   private stmtGetSecret!: StatementSync;
   private stmtListSecrets!: StatementSync;
+  private stmtUpsertCatalogCache!: StatementSync;
+  private stmtGetCatalogCache!: StatementSync;
+  private stmtListCatalogCache!: StatementSync;
+  private stmtUpsertMetadataCache!: StatementSync;
+  private stmtGetMetadataCache!: StatementSync;
 
   constructor(
     dbPath: string = ":memory:",
@@ -46,6 +55,10 @@ export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
     this.masterKey = crypto.scryptSync(passphrase, "agent-office-salt-v1", 32);
     this.initSchema();
     this.prepareStatements();
+  }
+
+  private assertOpen(): boolean {
+    return !this.closed;
   }
 
   private initSchema(): void {
@@ -91,15 +104,32 @@ export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
         ciphertext TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS model_catalogs (
+        provider TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        sync_status TEXT NOT NULL,
+        sync_error TEXT,
+        etag TEXT,
+        payload TEXT NOT NULL,
+        synced_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS metadata_cache (
+        cache_key TEXT PRIMARY KEY,
+        etag TEXT,
+        payload TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
     `);
   }
 
   private prepareStatements(): void {
     this.stmtAppendEvent = this.db.prepare(
-      `INSERT OR REPLACE INTO events (id, ts, type, payload) VALUES (?, ?, ?, ?)`
+      `INSERT OR IGNORE INTO events (id, ts, type, payload) VALUES (?, ?, ?, ?)`
     );
     this.stmtListEvents = this.db.prepare(
-      `SELECT payload FROM events ORDER BY seq ASC LIMIT ?`
+      `SELECT payload FROM (SELECT seq, payload FROM events ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC`
     );
     this.stmtListAllEvents = this.db.prepare(
       `SELECT payload FROM events ORDER BY seq ASC`
@@ -133,6 +163,26 @@ export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
     this.stmtListSecrets = this.db.prepare(
       `SELECT key_name, ciphertext FROM secrets`
     );
+    this.stmtUpsertCatalogCache = this.db.prepare(
+      `INSERT OR REPLACE INTO model_catalogs (provider, source, sync_status, sync_error, etag, payload, synced_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    );
+    this.stmtGetCatalogCache = this.db.prepare(
+      `SELECT provider, source, sync_status as syncStatus, sync_error as syncError, etag, payload, synced_at as syncedAt
+       FROM model_catalogs WHERE provider = ?`
+    );
+    this.stmtListCatalogCache = this.db.prepare(
+      `SELECT provider, source, sync_status as syncStatus, sync_error as syncError, etag, payload, synced_at as syncedAt
+       FROM model_catalogs`
+    );
+    this.stmtUpsertMetadataCache = this.db.prepare(
+      `INSERT OR REPLACE INTO metadata_cache (cache_key, etag, payload, updated_at)
+       VALUES (?, ?, ?, ?)`
+    );
+    this.stmtGetMetadataCache = this.db.prepare(
+      `SELECT cache_key as cacheKey, etag, payload, updated_at as updatedAt
+       FROM metadata_cache WHERE cache_key = ?`
+    );
   }
 
   close(): void {
@@ -154,20 +204,22 @@ export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
   }
 
   append(event: AgentEvent): void {
+    if (!this.assertOpen()) return;
     const validated = AgentEventSchema.parse(event);
+    if (validated.t === "ticket.upsert") {
+      this.appendBatch([validated]);
+      return;
+    }
     this.stmtAppendEvent.run(
       validated.id,
       validated.ts,
       validated.t,
       JSON.stringify(validated)
     );
-    if (validated.t === "ticket.upsert") {
-      this.saveTicket(validated.ticket);
-    }
   }
 
   appendBatch(events: readonly AgentEvent[]): void {
-    if (events.length === 0) return;
+    if (!this.assertOpen() || events.length === 0) return;
     const validatedList = events.map((ev) => AgentEventSchema.parse(ev));
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -194,15 +246,25 @@ export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
   }
 
   listAll(limit?: number): AgentEvent[] {
+    if (!this.assertOpen()) return [];
     const rows = (
       typeof limit === "number" && Number.isFinite(limit) && limit > 0
         ? this.stmtListEvents.all(limit)
         : this.stmtListAllEvents.all()
     ) as Array<{ payload: string }>;
-    return rows.map((r) => AgentEventSchema.parse(JSON.parse(r.payload)));
+    const parsed: AgentEvent[] = [];
+    for (const r of rows) {
+      try {
+        parsed.push(AgentEventSchema.parse(JSON.parse(r.payload)));
+      } catch (err) {
+        console.warn("Skipping malformed persisted event row:", err);
+      }
+    }
+    return parsed;
   }
 
   saveTicket(ticket: Ticket): void {
+    if (!this.assertOpen()) return;
     const validated = TicketSchema.parse(ticket);
     this.stmtSaveTicket.run(
       validated.id,
@@ -213,14 +275,28 @@ export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
   }
 
   getTicket(id: string): Ticket | null {
+    if (!this.assertOpen()) return null;
     const row = this.stmtGetTicket.get(id) as { payload: string } | undefined;
     if (!row) return null;
-    return TicketSchema.parse(JSON.parse(row.payload));
+    try {
+      return TicketSchema.parse(JSON.parse(row.payload));
+    } catch {
+      return null;
+    }
   }
 
   listTickets(): Ticket[] {
+    if (!this.assertOpen()) return [];
     const rows = this.stmtListTickets.all() as Array<{ payload: string }>;
-    return rows.map((r) => TicketSchema.parse(JSON.parse(r.payload)));
+    const out: Ticket[] = [];
+    for (const r of rows) {
+      try {
+        out.push(TicketSchema.parse(JSON.parse(r.payload)));
+      } catch {
+        // Skip corrupt legacy ticket row.
+      }
+    }
+    return out;
   }
 
   saveStageRun(run: {
@@ -232,6 +308,7 @@ export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
     startedAt: number;
     endedAt?: number;
   }): void {
+    if (!this.assertOpen()) return;
     this.stmtSaveStageRun.run(
       run.runId,
       run.ticketId,
@@ -244,25 +321,18 @@ export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
   }
 
   markInterruptedRunsOnStartup(): number {
+    if (!this.assertOpen()) return 0;
     const res = this.stmtMarkInterrupted.run(Date.now());
     return Number(res.changes ?? 0);
   }
 
-  listInterruptedRuns(): Array<{
-    runId: string;
-    ticketId: string;
-    roleId: string;
-    stage: string;
-  }> {
-    return this.stmtListInterrupted.all() as Array<{
-      runId: string;
-      ticketId: string;
-      roleId: string;
-      stage: string;
-    }>;
+  listInterruptedRuns(): InterruptedStageRun[] {
+    if (!this.assertOpen()) return [];
+    return this.stmtListInterrupted.all() as unknown as InterruptedStageRun[];
   }
 
   setSecret(keyName: string, plaintext: string): void {
+    if (!this.assertOpen()) return;
     // Normalize whitespace-only values to empty ciphertext so listConfiguredKeys can inspect length without decrypting.
     const normalizedPlaintext = plaintext.trim().length === 0 ? "" : plaintext;
     const iv = crypto.randomBytes(12);
@@ -283,26 +353,36 @@ export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
   }
 
   getSecret(keyName: string): string | null {
+    if (!this.assertOpen()) return null;
     const row = this.stmtGetSecret.get(keyName) as
       | { iv: string; auth_tag: string; ciphertext: string }
       | undefined;
     if (!row) {
       return process.env[keyName] ?? null;
     }
-    const decipher = crypto.createDecipheriv(
-      "aes-256-gcm",
-      this.masterKey,
-      Buffer.from(row.iv, "hex")
-    );
-    decipher.setAuthTag(Buffer.from(row.auth_tag, "hex"));
-    const decrypted = Buffer.concat([
-      decipher.update(Buffer.from(row.ciphertext, "hex")),
-      decipher.final(),
-    ]);
-    return decrypted.toString("utf8");
+    try {
+      const decipher = crypto.createDecipheriv(
+        "aes-256-gcm",
+        this.masterKey,
+        Buffer.from(row.iv, "hex")
+      );
+      decipher.setAuthTag(Buffer.from(row.auth_tag, "hex"));
+      const decrypted = Buffer.concat([
+        decipher.update(Buffer.from(row.ciphertext, "hex")),
+        decipher.final(),
+      ]);
+      return decrypted.toString("utf8");
+    } catch (err) {
+      console.warn(
+        `Failed to decrypt secret "${keyName}" (check .master-key):`,
+        err instanceof Error ? err.message : String(err)
+      );
+      return process.env[keyName] ?? null;
+    }
   }
 
   listConfiguredKeys(): Record<string, boolean> {
+    if (!this.assertOpen()) return {};
     const rows = this.stmtListSecrets.all() as Array<{
       key_name: string;
       ciphertext: string;
@@ -318,5 +398,104 @@ export class SQLiteOfficeStore implements EventStorePort, SecretStorePort {
       }
     }
     return result;
+  }
+
+  saveModelCatalogCache(entry: {
+    provider: string;
+    source: string;
+    syncStatus: string;
+    syncError?: string | null;
+    etag?: string | null;
+    payload: string;
+    syncedAt: number;
+  }): void {
+    if (!this.assertOpen()) return;
+    this.stmtUpsertCatalogCache.run(
+      entry.provider,
+      entry.source,
+      entry.syncStatus,
+      entry.syncError ?? null,
+      entry.etag ?? null,
+      entry.payload,
+      entry.syncedAt
+    );
+  }
+
+  getModelCatalogCache(provider: string): {
+    provider: string;
+    source: string;
+    syncStatus: string;
+    syncError: string | null;
+    etag: string | null;
+    payload: string;
+    syncedAt: number;
+  } | null {
+    if (!this.assertOpen()) return null;
+    const row = this.stmtGetCatalogCache.get(provider) as
+      | {
+          provider: string;
+          source: string;
+          syncStatus: string;
+          syncError: string | null;
+          etag: string | null;
+          payload: string;
+          syncedAt: number;
+        }
+      | undefined;
+    return row ?? null;
+  }
+
+  listModelCatalogCache(): Array<{
+    provider: string;
+    source: string;
+    syncStatus: string;
+    syncError: string | null;
+    etag: string | null;
+    payload: string;
+    syncedAt: number;
+  }> {
+    if (!this.assertOpen()) return [];
+    return this.stmtListCatalogCache.all() as Array<{
+      provider: string;
+      source: string;
+      syncStatus: string;
+      syncError: string | null;
+      etag: string | null;
+      payload: string;
+      syncedAt: number;
+    }>;
+  }
+
+  saveMetadataCache(entry: {
+    cacheKey: string;
+    etag?: string | null;
+    payload: string;
+    updatedAt: number;
+  }): void {
+    if (!this.assertOpen()) return;
+    this.stmtUpsertMetadataCache.run(
+      entry.cacheKey,
+      entry.etag ?? null,
+      entry.payload,
+      entry.updatedAt
+    );
+  }
+
+  getMetadataCache(cacheKey: string): {
+    cacheKey: string;
+    etag: string | null;
+    payload: string;
+    updatedAt: number;
+  } | null {
+    if (!this.assertOpen()) return null;
+    const row = this.stmtGetMetadataCache.get(cacheKey) as
+      | {
+          cacheKey: string;
+          etag: string | null;
+          payload: string;
+          updatedAt: number;
+        }
+      | undefined;
+    return row ?? null;
   }
 }

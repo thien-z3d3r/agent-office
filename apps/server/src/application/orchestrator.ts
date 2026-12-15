@@ -24,6 +24,7 @@ import {
   validateRuntimeForProvider,
 } from "../domain/providers.ts";
 import type { WorkflowLimits } from "../domain/ticket-machine.ts";
+import { transitionTicket } from "../domain/ticket-machine.ts";
 import type {
   AgentRuntimePort,
   ApprovalCallbackRequest,
@@ -86,6 +87,7 @@ export class OfficeOrchestrator {
     }
   >();
   private readonly activeTicketControllers = new Map<string, AbortController>();
+  private readonly activeTicketPromises = new Map<string, Promise<Ticket>>();
   private readonly slotWaiters: Array<{
     resolve: (acquired: boolean) => void;
     signal: AbortSignal;
@@ -94,6 +96,7 @@ export class OfficeOrchestrator {
   private activeTicketSlots = 0;
   private state: OfficeStateSnapshot;
   private ticketCounter = 1;
+  private shuttingDown = false;
 
   constructor(args: {
     config: OfficeConfig;
@@ -134,6 +137,7 @@ export class OfficeOrchestrator {
     }
     this.ticketCounter = computeNextTicketCounter(this.state.tickets);
     this.store.markInterruptedRunsOnStartup();
+    this.recoverInterruptedStateOnStartup();
 
     if (
       Object.keys(this.state.tickets).length > 0 &&
@@ -142,6 +146,83 @@ export class OfficeOrchestrator {
       for (const ticketId of Object.keys(this.state.tickets)) {
         this.syncTaskTableForTicket(ticketId);
       }
+    }
+  }
+
+  private recoverInterruptedStateOnStartup(): void {
+    const interruptedRuns = this.store.listInterruptedRuns?.() ?? [];
+    const interruptedTicketIds = new Set(interruptedRuns.map((r) => r.ticketId));
+    for (const ticket of Object.values(this.state.tickets)) {
+      if (ticket.stage !== "Done" && ticket.stage !== "Escalated") {
+        interruptedTicketIds.add(ticket.id);
+      }
+    }
+
+    const recoveryEvents: AgentEvent[] = [];
+    const now = Date.now();
+    for (const req of Object.values(this.state.approvals)) {
+      recoveryEvents.push({
+        id: crypto.randomUUID(),
+        ts: now,
+        t: "approval.res",
+        reqId: req.reqId,
+        approved: false,
+        resolvedBy: "director",
+        note: "Cancelled after server restart",
+      });
+    }
+
+    const limits = this.getWorkflowLimits();
+    for (const ticketId of interruptedTicketIds) {
+      const ticket = this.state.tickets[ticketId];
+      if (!ticket || ticket.stage === "Done" || ticket.stage === "Escalated") {
+        continue;
+      }
+      const reason = "Interrupted by server restart";
+      const escalated = transitionTicket(
+        ticket,
+        { type: "AGENT_ERROR", reason },
+        limits
+      );
+      recoveryEvents.push({
+        id: crypto.randomUUID(),
+        ts: now,
+        t: "ticket.upsert",
+        ticket: escalated,
+      });
+      for (const row of Object.values(this.state.taskTable)) {
+        if (row.ticketId === ticketId && row.status === "running") {
+          recoveryEvents.push({
+            id: crypto.randomUUID(),
+            ts: now,
+            t: "task.row.updated",
+            row: {
+              ...row,
+              status: "failed",
+              outputPreview: reason,
+              updatedAt: now,
+            },
+          });
+        }
+      }
+    }
+
+    for (const agent of Object.values(this.state.agents)) {
+      if (agent.status !== "idle" && agent.status !== "done" && agent.status !== "error") {
+        recoveryEvents.push({
+          id: crypto.randomUUID(),
+          ts: now,
+          t: "agent.status",
+          agentId: agent.id,
+          runId: `startup-recover-${agent.id}-${now}`,
+          status: "error",
+          detail: "Recovered from server restart",
+        });
+      }
+    }
+
+    if (recoveryEvents.length > 0) {
+      this.emitBatch(recoveryEvents);
     }
   }
 
@@ -202,20 +283,49 @@ export class OfficeOrchestrator {
     for (const [reqId, pending] of this.pendingApprovals) {
       if (pending.ticketId === ticketId) {
         this.pendingApprovals.delete(reqId);
+        this.emit({
+          id: crypto.randomUUID(),
+          ts: Date.now(),
+          t: "approval.res",
+          reqId,
+          approved: false,
+          resolvedBy: "director",
+          note: "Ticket cancelled",
+        });
         pending.resolve(false);
       }
     }
     return true;
   }
 
-  shutdown(): void {
+  async shutdown(timeoutMs: number = 5_000): Promise<void> {
+    this.shuttingDown = true;
     for (const controller of this.activeTicketControllers.values()) {
       controller.abort();
     }
-    for (const pending of this.pendingApprovals.values()) {
+    for (const [reqId, pending] of this.pendingApprovals) {
+      this.pendingApprovals.delete(reqId);
+      this.emit({
+        id: crypto.randomUUID(),
+        ts: Date.now(),
+        t: "approval.res",
+        reqId,
+        approved: false,
+        resolvedBy: "director",
+        note: "Server shutting down",
+      });
       pending.resolve(false);
     }
-    this.pendingApprovals.clear();
+    const active = Array.from(this.activeTicketPromises.values());
+    if (active.length > 0) {
+      await Promise.race([
+        Promise.allSettled(active),
+        new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, timeoutMs);
+          t.unref?.();
+        }),
+      ]);
+    }
   }
 
   async recordCompoundLesson(input: {
@@ -260,10 +370,13 @@ export class OfficeOrchestrator {
     model?: string | null,
     roleModels?: Partial<Record<AgentRoleId, string | null>>
   ): AgentEvent {
-    const resolvedRuntime =
-      runtime ?? PROVIDER_METADATA[provider].defaultRuntime;
-    validateRuntimeForProvider(provider, resolvedRuntime);
     const providerChanged = provider !== this.state.activeProvider;
+    const resolvedRuntime =
+      runtime ??
+      (providerChanged
+        ? PROVIDER_METADATA[provider].defaultRuntime
+        : this.state.activeRuntime);
+    validateRuntimeForProvider(provider, resolvedRuntime);
     const normalizedModel =
       model !== undefined
         ? typeof model === "string" && model.trim().length > 0
@@ -359,10 +472,12 @@ export class OfficeOrchestrator {
     ticketId: string,
     role: AgentRoleId,
     status: TaskTableRow["status"],
-    outputPreview?: string
+    outputPreview?: string,
+    providerOverride?: ProviderId
   ): void {
+    const effectiveProvider = providerOverride ?? this.state.activeProvider;
     const resolvedModel = resolveModelForRole({
-      provider: this.state.activeProvider,
+      provider: effectiveProvider,
       roleId: role,
       activeModel: this.state.activeModel,
       roleModels: this.state.roleModels,
@@ -371,7 +486,7 @@ export class OfficeOrchestrator {
       this.state.taskTable,
       ticketId,
       role,
-      this.state.activeProvider,
+      effectiveProvider,
       status,
       outputPreview,
       resolvedModel
@@ -392,9 +507,23 @@ export class OfficeOrchestrator {
     };
   }
 
+  private bumpTicketCounterFromEvent(event: AgentEvent): void {
+    if (event.t === "ticket.upsert") {
+      const next = computeNextTicketCounter(this.state.tickets);
+      if (next > this.ticketCounter) {
+        this.ticketCounter = next;
+      }
+    }
+  }
+
   emit(event: AgentEvent): void {
+    if (this.shuttingDown) {
+      this.state = officeReducer(this.state, event);
+      return;
+    }
     this.store.append(event);
     this.state = officeReducer(this.state, event);
+    this.bumpTicketCounterFromEvent(event);
     for (const sub of this.subscribers) {
       sub(event);
     }
@@ -402,6 +531,12 @@ export class OfficeOrchestrator {
 
   emitBatch(events: readonly AgentEvent[]): void {
     if (events.length === 0) return;
+    if (this.shuttingDown) {
+      for (const ev of events) {
+        this.state = officeReducer(this.state, ev);
+      }
+      return;
+    }
     if (this.store.appendBatch) {
       this.store.appendBatch(events);
     } else {
@@ -411,6 +546,7 @@ export class OfficeOrchestrator {
     }
     for (const ev of events) {
       this.state = officeReducer(this.state, ev);
+      this.bumpTicketCounterFromEvent(ev);
       for (const sub of this.subscribers) {
         sub(ev);
       }
@@ -444,10 +580,10 @@ export class OfficeOrchestrator {
       emit: (event) => this.emit(event),
       getRole: (roleId) => this.getRole(roleId),
       getWorkflowLimits: () => this.getWorkflowLimits(),
-      updateTaskRow: (ticketId, role, status, outputPreview) =>
-        this.updateTaskRow(ticketId, role, status, outputPreview),
-      requestApproval: (agentId, runId, ticketId, req) =>
-        this.requestApproval(agentId, runId, ticketId, req),
+      updateTaskRow: (ticketId, role, status, outputPreview, providerOverride) =>
+        this.updateTaskRow(ticketId, role, status, outputPreview, providerOverride),
+      requestApproval: (agentId, runId, ticketId, req, signal) =>
+        this.requestApproval(agentId, runId, ticketId, req, signal),
     };
   }
 
@@ -455,16 +591,41 @@ export class OfficeOrchestrator {
     agentId: AgentRoleId,
     runId: string,
     ticketId: string,
-    req: ApprovalCallbackRequest
+    req: ApprovalCallbackRequest,
+    signal?: AbortSignal
   ): Promise<boolean> {
+    if (signal?.aborted) {
+      return Promise.resolve(false);
+    }
     const reqId = `apr-${crypto.randomUUID().slice(0, 8)}`;
     return new Promise<boolean>((resolve) => {
+      const cleanupAbort = () => {
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        if (this.pendingApprovals.delete(reqId)) {
+          this.emit({
+            id: crypto.randomUUID(),
+            ts: Date.now(),
+            t: "approval.res",
+            reqId,
+            approved: false,
+            resolvedBy: "director",
+            note: "Approval timed out or stage aborted",
+          });
+          resolve(false);
+        }
+      };
       this.pendingApprovals.set(reqId, {
         reqId,
         ticketId,
         agentId,
-        resolve,
+        resolve: (approved) => {
+          cleanupAbort();
+          resolve(approved);
+        },
       });
+      signal?.addEventListener("abort", onAbort, { once: true });
       this.emit({
         id: crypto.randomUUID(),
         ts: Date.now(),
@@ -638,28 +799,42 @@ export class OfficeOrchestrator {
     return { ticket, completion };
   }
 
-  async driveTicket(
+  driveTicket(
     ticketId: string,
     mode: "scripted" | "live" = "scripted",
     autoApproveMerge: boolean = false
   ): Promise<Ticket> {
+    const existingPromise = this.activeTicketPromises.get(ticketId);
+    if (existingPromise) {
+      return existingPromise;
+    }
     const controller = new AbortController();
     this.activeTicketControllers.set(ticketId, controller);
-    let acquired = false;
-    try {
-      acquired = await this.acquireConcurrencySlot(controller.signal);
-      return await runTicketWorkflow(
-        this.createStageRunnerContext(),
-        ticketId,
-        mode,
-        autoApproveMerge,
-        controller.signal
-      );
-    } finally {
-      this.activeTicketControllers.delete(ticketId);
-      if (acquired) {
-        this.releaseConcurrencySlot();
+    let runPromise!: Promise<Ticket>;
+    runPromise = (async () => {
+      let acquired = false;
+      try {
+        acquired = await this.acquireConcurrencySlot(controller.signal);
+        return await runTicketWorkflow(
+          this.createStageRunnerContext(),
+          ticketId,
+          mode,
+          autoApproveMerge,
+          controller.signal
+        );
+      } finally {
+        if (this.activeTicketControllers.get(ticketId) === controller) {
+          this.activeTicketControllers.delete(ticketId);
+        }
+        if (this.activeTicketPromises.get(ticketId) === runPromise) {
+          this.activeTicketPromises.delete(ticketId);
+        }
+        if (acquired) {
+          this.releaseConcurrencySlot();
+        }
       }
-    }
+    })();
+    this.activeTicketPromises.set(ticketId, runPromise);
+    return runPromise;
   }
 }

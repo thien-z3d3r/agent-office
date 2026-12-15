@@ -4,58 +4,71 @@ import type {
   AgentStatus,
   RoleConfig,
 } from "@agent-office/protocol";
+import {
+  FLOOR,
+  MEETING_OFFSETS,
+  MEETING_ROOM,
+  MEETING_TABLE,
+  ROLE_DESK_PLACEMENTS,
+} from "./world/constants.ts";
 
 export interface Vec2 {
   x: number;
   z: number;
 }
 
+function deskSeatPos(roleId: AgentRoleId): Vec2 {
+  const d = ROLE_DESK_PLACEMENTS[roleId];
+  const signZ = d.rotY === 0 ? 1 : -1;
+  return { x: d.x, z: Number((d.z + 0.9 * signZ).toFixed(2)) };
+}
+
 export const ZONE_COORDINATES: Record<string, Vec2> = {
-  em_glass_office: { x: -8.5, z: -4.6 },
-  planning_pod_pm: { x: -5.5, z: -4.6 },
-  planning_pod_tl: { x: -2.5, z: -4.6 },
-  dev_pod_fe: { x: -5.5, z: 0.1 },
-  dev_pod_be: { x: -2.5, z: 0.1 },
-  qa_lab: { x: 5.5, z: -4.6 },
-  review_desk: { x: 4.5, z: 0.1 },
-  server_rack_corner: { x: 8.5, z: -2.6 },
-  whiteboard: { x: -5.5, z: -7.8 },
-  kanban_wall: { x: 0.0, z: -7.8 },
-  device_wall: { x: 5.5, z: -7.6 },
-  server_rack: { x: 9.4, z: -5.8 },
-  meeting_room: { x: 0.0, z: 2.8 },
-  lounge: { x: -8.5, z: 5.2 },
-  director_desk: { x: 0.0, z: 6.0 },
-  role_em: { x: -8.5, z: -4.6 },
-  role_pm: { x: -5.5, z: -4.6 },
-  role_tl: { x: -2.5, z: -4.6 },
-  role_fe: { x: -5.5, z: 0.1 },
-  role_be: { x: -2.5, z: 0.1 },
-  role_qa: { x: 5.5, z: -4.6 },
-  role_reviewer: { x: 4.5, z: 0.1 },
-  role_devops: { x: 8.5, z: -2.6 },
+  em_glass_office: deskSeatPos("em"),
+  planning_pod_pm: deskSeatPos("pm"),
+  planning_pod_tl: deskSeatPos("tl"),
+  dev_pod_fe: deskSeatPos("fe"),
+  dev_pod_be: deskSeatPos("be"),
+  qa_lab: deskSeatPos("qa"),
+  review_desk: deskSeatPos("reviewer"),
+  server_rack_corner: deskSeatPos("devops"),
+  whiteboard: { x: -6.0, z: -10.5 },
+  kanban_wall: { x: 0.0, z: -10.5 },
+  device_wall: { x: 6.0, z: -10.5 },
+  server_rack: { x: 14.0, z: -10.0 },
+  meeting_room: { x: MEETING_TABLE.x, z: 9.2 },
+  lounge: { x: 8.2, z: 0.0 },
+  director_desk: { x: 4.5, z: 9.5 },
+  role_em: deskSeatPos("em"),
+  role_pm: deskSeatPos("pm"),
+  role_tl: deskSeatPos("tl"),
+  role_fe: deskSeatPos("fe"),
+  role_be: deskSeatPos("be"),
+  role_qa: deskSeatPos("qa"),
+  role_reviewer: deskSeatPos("reviewer"),
+  role_devops: deskSeatPos("devops"),
 };
 
 const ROLE_LOUNGE_OFFSETS: Record<AgentRoleId, Vec2> = {
-  em: { x: -9.8, z: 4.5 },
-  pm: { x: -8.6, z: 4.5 },
-  tl: { x: -7.4, z: 4.5 },
-  fe: { x: -6.2, z: 4.5 },
-  be: { x: -9.8, z: 5.6 },
-  qa: { x: -8.6, z: 5.6 },
-  reviewer: { x: -7.4, z: 5.6 },
-  devops: { x: -6.2, z: 5.6 },
+  em: { x: 7.2, z: -1.5 },
+  pm: { x: 8.4, z: -1.5 },
+  tl: { x: 7.2, z: -0.5 },
+  fe: { x: 8.4, z: -0.5 },
+  be: { x: 7.2, z: 0.5 },
+  qa: { x: 8.4, z: 0.5 },
+  reviewer: { x: 7.2, z: 1.5 },
+  devops: { x: 8.4, z: 1.5 },
 };
 
 const ROLE_MEETING_OFFSETS: Record<AgentRoleId, Vec2> = {
-  em: { x: -1.8, z: 0.3 },
-  pm: { x: -0.6, z: 0.3 },
-  tl: { x: 0.6, z: 0.3 },
-  fe: { x: 1.8, z: 0.3 },
-  be: { x: -1.8, z: 2.7 },
-  qa: { x: -0.6, z: 2.7 },
-  reviewer: { x: 0.6, z: 2.7 },
-  devops: { x: 1.8, z: 2.7 },
+  em: { x: MEETING_OFFSETS.em[0], z: MEETING_OFFSETS.em[1] },
+  pm: { x: MEETING_OFFSETS.pm[0], z: MEETING_OFFSETS.pm[1] },
+  tl: { x: MEETING_OFFSETS.tl[0], z: MEETING_OFFSETS.tl[1] },
+  fe: { x: MEETING_OFFSETS.fe[0], z: MEETING_OFFSETS.fe[1] },
+  be: { x: MEETING_OFFSETS.be[0], z: MEETING_OFFSETS.be[1] },
+  qa: { x: MEETING_OFFSETS.qa[0], z: MEETING_OFFSETS.qa[1] },
+  reviewer: { x: MEETING_OFFSETS.reviewer[0], z: MEETING_OFFSETS.reviewer[1] },
+  devops: { x: MEETING_OFFSETS.devops[0], z: MEETING_OFFSETS.devops[1] },
 };
 
 export interface NavGrid {
@@ -68,14 +81,19 @@ export interface NavGrid {
 }
 
 export function createOfficeNavGrid(): NavGrid {
-  const cols = 24;
-  const rows = 18;
   const cellSize = 1.0;
-  const originX = -12.0;
-  const originZ = -9.0;
+  const cols = FLOOR.maxX - FLOOR.minX;
+  const rows = FLOOR.maxZ - FLOOR.minZ;
+  const originX = FLOOR.minX;
+  const originZ = FLOOR.minZ;
   const blocked = new Set<string>();
 
-  const blockRect = (minX: number, maxX: number, minZ: number, maxZ: number) => {
+  const blockRect = (
+    minX: number,
+    maxX: number,
+    minZ: number,
+    maxZ: number
+  ) => {
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const wx = originX + c + 0.5;
@@ -87,22 +105,30 @@ export function createOfficeNavGrid(): NavGrid {
     }
   };
 
-  // Block desk footprints so A* routes around furniture
-  const deskCenters: Array<[number, number]> = [
-    [-8.5, -5.5],
-    [-5.5, -5.5],
-    [-2.5, -5.5],
-    [-5.5, -0.8],
-    [-2.5, -0.8],
-    [5.5, -5.5],
-    [4.5, -0.8],
-    [8.5, -3.5],
-    [0.0, 1.5], // Meeting table
-    [0.0, 7.2], // Director desk
-  ];
-  for (const [dx, dz] of deskCenters) {
-    blockRect(dx - 0.8, dx + 0.8, dz - 0.45, dz + 0.45);
-  }
+  // Block role desk clusters cleanly while keeping north/south seat rows walkable.
+  blockRect(-12.7, -8.3, -4.9, -3.1);
+  blockRect(-3.7, 0.7, -4.9, -3.1);
+
+  // Sub-agent workstation clusters.
+  blockRect(-12.7, -8.3, 3.1, 4.9);
+  blockRect(-3.7, 0.7, 3.1, 4.9);
+
+  // Meeting room conference table (between north chairs z=9.2 and south chairs z=11.8).
+  blockRect(
+    MEETING_TABLE.x - MEETING_TABLE.width / 2,
+    MEETING_TABLE.x + MEETING_TABLE.width / 2,
+    MEETING_TABLE.z - MEETING_TABLE.depth / 2,
+    MEETING_TABLE.z + MEETING_TABLE.depth / 2
+  );
+
+  // Meeting room partition wall along z=8.15 except sliding doorway opening.
+  blockRect(MEETING_ROOM.minX, MEETING_ROOM.door.x0 - 0.1, 8.0, 8.9);
+  blockRect(MEETING_ROOM.door.x1 + 0.1, MEETING_ROOM.maxX, 8.0, 8.9);
+
+  // Lounge sofa & coffee table + kitchen counter.
+  blockRect(9.9, 11.1, -1.1, 1.1);
+  blockRect(12.3, 13.7, -0.6, 0.6);
+  blockRect(-17.0, -12.0, 11.1, 12.8);
 
   return { cols, rows, cellSize, originX, originZ, blocked };
 }
@@ -198,8 +224,12 @@ export function findGridPath(
         cameFrom.set(nKey, currentKey);
         gScore.set(nKey, tentativeG);
         const h = Math.abs(goal.c - nc) + Math.abs(goal.r - nr);
-        if (!open.some((n) => n.c === nc && n.r === nr)) {
+        const existing = open.find((n) => n.c === nc && n.r === nr);
+        if (!existing) {
           open.push({ c: nc, r: nr, g: tentativeG, f: tentativeG + h });
+        } else {
+          existing.g = tentativeG;
+          existing.f = tentativeG + h;
         }
       }
     }
@@ -235,7 +265,7 @@ export function resolveCharacterIntent(
   role: RoleConfig,
   live: AgentLiveState
 ): CharacterIntent {
-  const deskPos = ZONE_COORDINATES[role.zone] ?? { x: 0, z: 0 };
+  const deskPos = ZONE_COORDINATES[role.zone] ?? deskSeatPos(role.id);
 
   switch (live.status) {
     case "idle":
@@ -374,8 +404,8 @@ export class IntentQueue {
       return this.current;
     }
 
-    // Ignore duplicate status + target coordinate
-    const tail = this.queue.length > 0 ? this.queue[this.queue.length - 1]! : this.current;
+    const tail =
+      this.queue.length > 0 ? this.queue[this.queue.length - 1]! : this.current;
     if (
       tail.status === intent.status &&
       tail.targetPos.x === intent.targetPos.x &&
@@ -386,7 +416,6 @@ export class IntentQueue {
 
     this.queue.push(intent);
 
-    // Collapse excess intents within one dwell window to the latest target.
     if (this.collapsedInCurrentWindow || this.queue.length > this.maxBacklog) {
       this.collapsedInCurrentWindow = true;
       this.queue = [intent];

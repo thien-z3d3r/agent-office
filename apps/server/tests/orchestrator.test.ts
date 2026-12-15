@@ -219,6 +219,17 @@ test("Single-provider L-ticket executes all spawned role sub-agents on one provi
         provider: req.provider,
         model: req.model,
       });
+      if (req.role.id === "reviewer" || req.role.id === "qa") {
+        yield {
+          id: crypto.randomUUID(),
+          ts: Date.now(),
+          t: "agent.text",
+          agentId: req.role.id,
+          runId: req.runId,
+          ticketId: req.ticket.id,
+          delta: req.role.id === "reviewer" ? "Verdict: APPROVED\n" : "Verdict: PASS\n",
+        };
+      }
       yield {
         id: crypto.randomUUID(),
         ts: Date.now(),
@@ -448,6 +459,17 @@ test("OfficeOrchestrator.setActiveProvider preserves Done ticket rows and active
         markBeRunning();
         await bePaused;
       }
+      if (req.role.id === "reviewer" || req.role.id === "qa") {
+        yield {
+          id: crypto.randomUUID(),
+          ts: Date.now(),
+          t: "agent.text",
+          agentId: req.role.id,
+          runId: req.runId,
+          ticketId: req.ticket.id,
+          delta: req.role.id === "reviewer" ? "Verdict: APPROVED\n" : "Verdict: PASS\n",
+        };
+      }
       yield {
         id: crypto.randomUUID(),
         ts: Date.now(),
@@ -556,7 +578,13 @@ test("StageRunner and JcodeRuntimeAdapter pass resolved per-role -m <model> acro
         cliArgs,
         modelFlag,
       });
-      yield JSON.stringify({ type: "assistant", text: "Stage completed" });
+      const promptArg = cliArgs.at(-1) ?? "";
+      const stageDelta = promptArg.includes("Review")
+        ? "Stage completed Verdict: APPROVED"
+        : promptArg.includes("QA")
+          ? "Stage completed Verdict: PASS"
+          : "Stage completed";
+      yield JSON.stringify({ type: "assistant", text: stageDelta });
       yield JSON.stringify({
         type: "result",
         usage: { input_tokens: 100, output_tokens: 50 },
@@ -799,6 +827,17 @@ test("Orchestrator semaphore prevents oversubscription on simultaneous release/s
         } else {
           await new Promise((r) => setTimeout(r, 10));
         }
+        if (req.role.id === "reviewer" || req.role.id === "qa") {
+          yield {
+            id: crypto.randomUUID(),
+            ts: Date.now(),
+            t: "agent.text",
+            agentId: req.role.id,
+            runId: req.runId,
+            ticketId: req.ticket.id,
+            delta: req.role.id === "reviewer" ? "Verdict: APPROVED\n" : "Verdict: PASS\n",
+          };
+        }
         yield {
           id: crypto.randomUUID(),
           ts: Date.now(),
@@ -823,7 +862,6 @@ test("Orchestrator semaphore prevents oversubscription on simultaneous release/s
     runtimes: new Map([["ai-sdk", mockRuntime]]),
   });
 
-  // 1) Hold slot with T-1, queue T-2 (to be cancelled while queued) and T-3 (should run after T-1).
   const t1 = await orch.submitTicket({
     title: "Hold slot",
     description: "Holds the single concurrency slot until released",
@@ -849,13 +887,11 @@ test("Orchestrator semaphore prevents oversubscription on simultaneous release/s
     autoApproveMerge: true,
   });
 
-  // Cancel T-2 while it is still queued behind T-1.
   assert.equal(orch.cancelTicket(t2.ticket.id), true);
   const t2Final = await t2.completion;
   assert.equal(t2Final.stage, "Escalated");
   assert.match(t2Final.escalationReason ?? "", /cancelled/i);
 
-  // Release T-1 so it reaches the Director merge approval gate, then cancel T-1 while waiting on approval.
   releaseFirstTicket();
   let sawMergeApproval = false;
   for (let i = 0; i < 60; i++) {
@@ -870,7 +906,6 @@ test("Orchestrator semaphore prevents oversubscription on simultaneous release/s
   }
   assert.equal(sawMergeApproval, true);
 
-  // Submit T-4 right as we cancel T-1 to stress simultaneous slot release + new submission.
   assert.equal(orch.cancelTicket(t1.ticket.id), true);
   const t4 = await orch.submitTicket({
     title: "Race submit on release",
@@ -894,3 +929,195 @@ test("Orchestrator semaphore prevents oversubscription on simultaneous release/s
   store.close();
 });
 
+
+test("Orchestrator executes mergeBranchToMain in live mode, enforces pre-flight budget, recovers interrupted runs on startup, advances ticketCounter on replay, and awaits shutdown", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ao-orch-hard-"));
+  const dbPath = path.join(tmpDir, "office.sqlite3");
+  const baseConfig = loadOfficeConfig(path.join(rootDir, "office.config.yaml"));
+  const mergeCalls: Array<{ branch: string; commitMessage: string }> = [];
+
+  const spyWorkspace: WorkspacePort = {
+    ...createMemoryWorkspace(tmpDir),
+    ensureWorktree: async (ticketId) => ({
+      worktreePath: tmpDir,
+      branch: `agent/${ticketId}`,
+    }),
+    mergeBranchToMain: async (branch, commitMessage) => {
+      mergeCalls.push({ branch, commitMessage });
+      return "merged-sha";
+    },
+  };
+
+  const passRuntime: AgentRuntimePort = {
+    kind: "ai-sdk",
+    async *run(req) {
+      yield {
+        id: crypto.randomUUID(),
+        ts: Date.now(),
+        t: "agent.text",
+        agentId: req.role.id,
+        runId: req.runId,
+        ticketId: req.ticket.id,
+        delta:
+          req.role.id === "reviewer"
+            ? "Verdict: APPROVED"
+            : req.role.id === "qa"
+              ? "Verdict: PASS"
+              : "Done",
+      };
+      yield {
+        id: crypto.randomUUID(),
+        ts: Date.now(),
+        t: "agent.status",
+        agentId: req.role.id,
+        runId: req.runId,
+        ticketId: req.ticket.id,
+        status: "done",
+        detail: "Completed",
+        targetZone: req.role.zone,
+      };
+    },
+  };
+
+  let store1: SQLiteOfficeStore | null = null;
+  let store2: SQLiteOfficeStore | null = null;
+  try {
+    store1 = new SQLiteOfficeStore(dbPath, "orch-hard-key");
+    const orch1 = new OfficeOrchestrator({
+      config: {
+        ...baseConfig,
+        activeProvider: "kimi_code",
+        activeRuntime: "ai-sdk",
+        limits: { ...baseConfig.limits, dailyUsd: 0.05 },
+      },
+      store: store1,
+      workspace: spyWorkspace,
+      runtimes: new Map([["ai-sdk", passRuntime]]),
+    });
+
+    const { ticket: liveTicket, completion } = await orch1.submitTicket({
+      title: "Real merge test",
+      description: "Verify mergeBranchToMain executes",
+      size: "S",
+      authorRole: "be",
+      mode: "live",
+      autoApproveMerge: true,
+    });
+    const shipped = await completion;
+    assert.equal(shipped.stage, "Done");
+    assert.equal(mergeCalls.length, 1);
+    assert.equal(mergeCalls[0]?.branch, `agent/${liveTicket.id}`);
+
+    // Fixture replay with T-50 must advance ticketCounter beyond T-50.
+    orch1.emit({
+      id: crypto.randomUUID(),
+      ts: Date.now(),
+      t: "ticket.upsert",
+      ticket: {
+        ...sampleTicket,
+        id: "T-50",
+        stage: "Done",
+      },
+    });
+    const afterFixture = await orch1.submitTicket({
+      title: "After fixture",
+      description: "Should be T-51",
+      size: "S",
+      authorRole: "be",
+      mode: "live",
+      autoApproveMerge: true,
+    });
+    assert.equal(afterFixture.ticket.id, "T-51");
+    await afterFixture.completion;
+
+    // Pre-flight daily budget cap prevents spawning runtime when spent >= dailyUsd.
+    orch1.emit({
+      id: crypto.randomUUID(),
+      ts: Date.now(),
+      t: "usage",
+      agentId: "be",
+      runId: "r-burn",
+      provider: "kimi_code",
+      inTok: 1000,
+      outTok: 500,
+      costUsd: 0.1,
+    });
+    let spawnedOverBudget = false;
+    const guardOrch = new OfficeOrchestrator({
+      config: {
+        ...baseConfig,
+        activeProvider: "kimi_code",
+        activeRuntime: "ai-sdk",
+        limits: { ...baseConfig.limits, dailyUsd: 0.05 },
+      },
+      store: store1,
+      workspace: spyWorkspace,
+      runtimes: new Map([
+        [
+          "ai-sdk",
+          {
+            kind: "ai-sdk",
+            async *run() {
+              spawnedOverBudget = true;
+              yield* [];
+            },
+          },
+        ],
+      ]),
+    });
+    const overRes = await guardOrch.submitTicket({
+      title: "Over daily budget",
+      description: "Must escalate pre-flight",
+      size: "S",
+      authorRole: "be",
+      mode: "live",
+    });
+    const overFinal = await overRes.completion;
+    assert.equal(overFinal.stage, "Escalated");
+    assert.equal(spawnedOverBudget, false);
+    assert.match(overFinal.escalationReason ?? "", /budget/i);
+
+    // Seed an interrupted in-flight ticket + running stage run, then verify startup recovery escalates it.
+    store1.append({
+      id: crypto.randomUUID(),
+      ts: Date.now(),
+      t: "ticket.upsert",
+      ticket: {
+        ...sampleTicket,
+        id: "T-CRASH",
+        stage: "InProgress",
+        assignee: "be",
+      },
+    });
+    store1.saveStageRun({
+      runId: "run-crash-1",
+      ticketId: "T-CRASH",
+      roleId: "be",
+      stage: "InProgress",
+      status: "running",
+      startedAt: Date.now(),
+    });
+    await orch1.shutdown();
+    await guardOrch.shutdown();
+    store1.checkpointAndClose();
+
+    store2 = new SQLiteOfficeStore(dbPath, "orch-hard-key");
+    const orch2 = new OfficeOrchestrator({
+      config: { ...baseConfig, activeProvider: "kimi_code", activeRuntime: "ai-sdk" },
+      store: store2,
+      workspace: spyWorkspace,
+      runtimes: new Map([["ai-sdk", passRuntime]]),
+    });
+    assert.equal(orch2.getSnapshot().tickets["T-CRASH"]?.stage, "Escalated");
+    assert.match(
+      orch2.getSnapshot().tickets["T-CRASH"]?.escalationReason ?? "",
+      /restart/i
+    );
+    await orch2.shutdown();
+    store2.checkpointAndClose();
+  } finally {
+    store1?.checkpointAndClose();
+    store2?.checkpointAndClose();
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

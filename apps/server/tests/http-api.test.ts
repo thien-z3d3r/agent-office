@@ -67,7 +67,6 @@ test("Full HTTP + WebSocket + Orchestrator lifecycle: pauses for Director merge 
     };
     assert.equal(settingsJson.configuredKeys["ANTHROPIC_API_KEY"], true);
 
-    // CORS never returns wildcard '*' and rejects untrusted origins.
     const evilCors = await fetch(`${baseUrl}/api/health`, {
       headers: { origin: "https://evil-localhost.com" },
     });
@@ -90,7 +89,6 @@ test("Full HTTP + WebSocket + Orchestrator lifecycle: pauses for Director merge 
       wsMessages.push(JSON.parse(data.toString("utf8")));
     });
 
-    // Zod validation rejects malformed size/authorRole on POST /api/tickets.
     const badTicketRes = await fetch(`${baseUrl}/api/tickets`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -246,24 +244,31 @@ test("WebSocket hub enforces accessToken authentication and strict Origin hostna
   });
 
   try {
-    // Unauthenticated WS connection is closed with 1008.
-    const unauthCode = await new Promise<number>((resolve) => {
+    const unauthStatus = await new Promise<number>((resolve, reject) => {
       const ws = new WebSocket(`ws://127.0.0.1:${handle.port}/ws`);
-      ws.on("close", (code) => resolve(code));
+      ws.once("unexpected-response", (_req, res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      ws.once("open", () => reject(new Error("Expected WS upgrade rejection")));
+      ws.once("error", reject);
     });
-    assert.equal(unauthCode, 1008);
+    assert.equal(unauthStatus, 401);
 
-    // Spoofed Origin header containing "localhost" as a prefix is closed with 1008.
-    const badOriginCode = await new Promise<number>((resolve) => {
+    const badOriginStatus = await new Promise<number>((resolve, reject) => {
       const ws = new WebSocket(
         `ws://127.0.0.1:${handle.port}/ws?token=secret-office-token`,
         { headers: { origin: "http://localhost.evil.example" } }
       );
-      ws.on("close", (code) => resolve(code));
+      ws.once("unexpected-response", (_req, res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      ws.once("open", () => reject(new Error("Expected WS origin rejection")));
+      ws.once("error", reject);
     });
-    assert.equal(badOriginCode, 1008);
+    assert.equal(badOriginStatus, 403);
 
-    // Valid token + loopback origin receives snapshot.
     const snapMsg = await new Promise<Record<string, unknown>>(
       (resolve, reject) => {
         const ws = new WebSocket(
@@ -615,7 +620,6 @@ test("HTTP and WS enforce configured allowedOrigins and static server supports H
   try {
     const baseUrl = `http://127.0.0.1:${handle.port}`;
 
-    // Configured origin is echoed on HTTP CORS and accepted by WebSocket.
     const allowedCors = await fetch(`${baseUrl}/api/health`, {
       headers: { origin: "https://office.internal.example" },
     });
@@ -641,7 +645,6 @@ test("HTTP and WS enforce configured allowedOrigins and static server supports H
     });
     assert.equal(wsSnap["type"], "snapshot");
 
-    // HEAD returns headers + empty body and weak/comma-separated If-None-Match returns 304.
     const headRes = await fetch(`${baseUrl}/`, { method: "HEAD" });
     assert.equal(headRes.status, 200);
     assert.equal(await headRes.text(), "");
@@ -664,3 +667,188 @@ test("HTTP and WS enforce configured allowedOrigins and static server supports H
   }
 });
 
+
+test("HTTP security hardening: CSRF Content-Type, Host validation, strict allowedOrigins, static symlink containment, secret validation, and SSRF guard", async () => {
+  const { validateUpstreamBaseUrl } = await import(
+    "../src/adapters/http/http-utils.ts"
+  );
+  assert.throws(() => validateUpstreamBaseUrl("http://169.254.169.254/latest/meta-data"));
+  assert.throws(() => validateUpstreamBaseUrl("https://127.0.0.1:8080/v1"));
+  assert.throws(() => validateUpstreamBaseUrl("http://api.openai.com/v1"));
+  assert.equal(
+    validateUpstreamBaseUrl("https://api.kimi.com/coding/v1"),
+    "https://api.kimi.com/coding/v1"
+  );
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ao-http-sec-"));
+  const staticDir = path.join(tmpRoot, "static");
+  const outsideDir = path.join(tmpRoot, "outside");
+  fs.mkdirSync(staticDir, { recursive: true });
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(path.join(staticDir, "index.html"), "<html>OK</html>");
+  fs.writeFileSync(path.join(outsideDir, "secret.txt"), "STATIC_OUTSIDE_SECRET");
+  fs.symlinkSync(
+    outsideDir,
+    path.join(staticDir, "escape"),
+    process.platform === "win32" ? "junction" : "dir"
+  );
+
+  const sys = createOfficeSystem({ dbPath: ":memory:" });
+  const handle = await startOfficeHttpServer({
+    orchestrator: sys.orchestrator,
+    secrets: sys.store,
+    fixturesDir: path.join(rootDir, "apps/server/fixtures"),
+    staticDir,
+    host: "127.0.0.1",
+    port: 0,
+    accessToken: "sec-tok",
+    allowedOrigins: ["https://office.internal.example"],
+  });
+
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+
+    // Static UI remains accessible without API Bearer token.
+    const indexRes = await fetch(`${base}/`);
+    assert.equal(indexRes.status, 200);
+    assert.equal(indexRes.headers.get("x-content-type-options"), "nosniff");
+
+    // Symlink/junction inside staticDir pointing outside must not be served.
+    const symlinkRes = await fetch(`${base}/escape/secret.txt`);
+    assert.equal(symlinkRes.status, 404);
+
+    // Explicit allowedOrigins must override loopback origin auto-allow.
+    const unapprovedLocalhostCors = await fetch(`${base}/api/health`, {
+      headers: {
+        authorization: "Bearer sec-tok",
+        origin: "http://localhost:9999",
+      },
+    });
+    assert.equal(
+      unapprovedLocalhostCors.headers.get("access-control-allow-origin"),
+      null
+    );
+
+    // Non-JSON Content-Type on non-empty POST must be rejected (415 CSRF guard).
+    const csrfRes = await fetch(`${base}/api/provider`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer sec-tok",
+        "content-type": "text/plain",
+      },
+      body: JSON.stringify({ provider: "claude" }),
+    });
+    assert.equal(csrfRes.status, 415);
+
+    // Missing secret value must return 400 rather than clearing key.
+    const missingSecretRes = await fetch(`${base}/api/settings/secrets`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer sec-tok",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ keyName: "OPENAI_API_KEY" }),
+    });
+    assert.equal(missingSecretRes.status, 400);
+
+    // Malformed Host header must return 400, not 500.
+    const net = await import("node:net");
+    const rawResp = await new Promise<string>((resolve, reject) => {
+      const sock = net.createConnection({ host: "127.0.0.1", port: handle.port }, () => {
+        sock.write(
+          "GET /api/health HTTP/1.1\r\nHost: bad host:99999\r\nAuthorization: Bearer sec-tok\r\nConnection: close\r\n\r\n"
+        );
+      });
+      const chunks: Buffer[] = [];
+      sock.on("data", (c) => chunks.push(c));
+      sock.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+      sock.on("error", reject);
+    });
+    assert.ok(rawResp.startsWith("HTTP/1.1 400 "));
+  } finally {
+    await handle.close();
+    sys.store.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("POST /api/providers/:id/models/sync and secret update broadcast live models.updated via WebSocket", async () => {
+  const sys = createOfficeSystem({ dbPath: ":memory:", stepDelayMs: 5 });
+  let liveReady = false;
+  const mockDiscovery = {
+    discoverModels: async (provider: string) => {
+      if (provider === "claude" && liveReady) {
+        return {
+          source: "live" as const,
+          syncStatus: "ok" as const,
+          discoveredIds: ["claude-sonnet-4-6-20260101"],
+          discoveredAt: new Date().toISOString(),
+        };
+      }
+      return {
+        source: "curated" as const,
+        syncStatus: provider === "claude" ? ("auth_missing" as const) : ("ok" as const),
+        discoveredIds: [],
+        discoveredAt: new Date().toISOString(),
+      };
+    },
+    clearCache: () => {},
+  };
+
+  const handle = await startOfficeHttpServer({
+    orchestrator: sys.orchestrator,
+    secrets: sys.store,
+    fixturesDir: path.join(rootDir, "apps/server/fixtures"),
+    host: "127.0.0.1",
+    port: 0,
+    modelDiscovery: mockDiscovery,
+  });
+
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+    const pushed: Array<Record<string, unknown>> = [];
+    const ws = new WebSocket(`ws://127.0.0.1:${handle.port}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => resolve());
+      ws.once("error", reject);
+    });
+    ws.on("message", (buf) => {
+      pushed.push(JSON.parse(buf.toString("utf8")));
+    });
+
+    liveReady = true;
+    const syncRes = await fetch(`${base}/api/providers/claude/models/sync`, {
+      method: "POST",
+    });
+    assert.equal(syncRes.status, 200);
+    const syncJson = (await syncRes.json()) as {
+      source: string;
+      models: Array<{ id: string }>;
+    };
+    assert.equal(syncJson.source, "live");
+    assert.equal(syncJson.models[0]?.id, "claude-sonnet-4-6-20260101");
+
+    const badSync = await fetch(`${base}/api/providers/not-a-provider/models/sync`, {
+      method: "POST",
+    });
+    assert.equal(badSync.status, 400);
+
+    const secretRes = await fetch(`${base}/api/settings/secrets`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        keyName: "ANTHROPIC_API_KEY",
+        value: "sk-ant-sync-test",
+      }),
+    });
+    assert.equal(secretRes.status, 200);
+
+    await new Promise((r) => setTimeout(r, 50));
+    const modelUpdates = pushed.filter((m) => m["type"] === "models.updated");
+    assert.ok(modelUpdates.length >= 2);
+    ws.close();
+  } finally {
+    await handle.close();
+    sys.store.close();
+  }
+});

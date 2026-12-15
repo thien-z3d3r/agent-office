@@ -45,6 +45,9 @@ export const WorkerRow: React.FC<WorkerRowProps> = React.memo(
         s.modelCatalogByProvider[s.snapshot.activeProvider]?.defaultModel ??
         null
     );
+    const catalogModels = useOfficeStore(
+      (s) => s.modelCatalogByProvider[s.snapshot.activeProvider]?.models
+    );
     const status = useOfficeStore(
       (s) => s.snapshot.agents[role.id]?.status ?? "idle"
     );
@@ -65,6 +68,7 @@ export const WorkerRow: React.FC<WorkerRowProps> = React.memo(
       activeModel,
       roleModels: roleModel ? { [role.id]: roleModel } : null,
       catalogDefault,
+      catalogModels,
     });
     const isWaiting = status === "waiting_approval";
     const isError = status === "error";

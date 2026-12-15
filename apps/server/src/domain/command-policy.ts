@@ -8,6 +8,9 @@ export interface CommandPolicyEvaluation {
   reason: string;
 }
 
+const WINDOWS_DRIVE_RE = /^[A-Za-z]:(?:[/\\]|$)/;
+const UNC_PATH_RE = /^(?:\\\\|\/\/)/;
+
 const HARD_DENY_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   {
     pattern:
@@ -37,11 +40,12 @@ const HARD_DENY_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
       "Accessing sensitive credential/key directories (~/.ssh, ~/.jcode, ~/.gemini, /etc/passwd, /etc/shadow) is hard-denied",
   },
   {
-    pattern: /(?:^|[\s;|&`(\r\n])(?:printenv|env|export\s+-p|set)(?:[\s;|&`)\r\n]|$)/,
+    pattern:
+      /(?:^|[\s;|&`(\r\n])(?:printenv|env|export\s+-p|set)(?:[\s;|&`)\r\n]|$)/,
     reason: "Dumping full process environment variables is hard-denied",
   },
   {
-    pattern: /(?:^|[\s/=<>'"])\.\.(?:\/|[\s;|&`)'"]|$)/,
+    pattern: /(?:^|[\s/=<>'"{,])\.\.(?:[/\\]|[\s;|&`)'"},]|$)/,
     reason: "Parent directory traversal (..) outside the worktree is hard-denied",
   },
   {
@@ -54,8 +58,9 @@ const HARD_DENY_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   },
 ];
 
-// Single '&', CR/LF, subshell parens, pipes, redirections, variable expansion, and chains require approval.
-const COMPOUND_SHELL_PATTERN = /(?:;|&&|&|\|\||\||`|\$\(|\(|\)|[\r\n]|>|<|\$[A-Za-z_{])/;
+// Compound operators, redirections, and ANSI-C $'...' escapes require Director approval.
+const COMPOUND_SHELL_PATTERN =
+  /(?:;|&&|&|\|\||\||`|\$\(|\(|\)|[\r\n]|>|<|\$[A-Za-z_{'])/;
 
 function globToRegExp(glob: string): RegExp {
   const escaped = glob
@@ -65,25 +70,90 @@ function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${escaped}$`);
 }
 
+function stripOuterQuotes(token: string): string {
+  return token.replace(/^['"]+|['"]+$/g, "");
+}
+
+function normalizeTokenForPathScan(token: string): string {
+  // Collapse empty quote pairs (e.g. ""/etc/hosts) and outer quotes used to evade prefix checks.
+  return stripOuterQuotes(token.replace(/""|''/g, ""));
+}
+
+function normalizeCommandForDenyScan(cmd: string): string {
+  // Strip shell backslash escapes and empty/paired quotes around command words (e.g. s\udo, "pr"intenv).
+  return cmd
+    .replace(/([A-Za-z])\\([A-Za-z])/g, "$1$2")
+    .replace(/""|''/g, "")
+    .replace(/(^|\s)["']([A-Za-z_-]+)["']([A-Za-z_-]*)/g, "$1$2$3");
+}
+
+function isWindowsPath(rawPath: string): boolean {
+  return WINDOWS_DRIVE_RE.test(rawPath) || UNC_PATH_RE.test(rawPath);
+}
+
 export function isPathInsideWorktree(
   worktreePath: string,
   candidatePath: string
 ): boolean {
-  const root = path.posix.resolve(worktreePath.replace(/\\/g, "/"));
-  const resolved = path.posix.resolve(root, candidatePath.replace(/\\/g, "/"));
-  return resolved === root || resolved.startsWith(root + "/");
+  const trimmedCandidate = candidatePath.trim();
+  const trimmedRoot = worktreePath.trim();
+  if (!trimmedRoot) return false;
+  if (UNC_PATH_RE.test(trimmedCandidate)) {
+    return false;
+  }
+
+  const rootIsWin = isWindowsPath(trimmedRoot);
+  const candIsWin = isWindowsPath(trimmedCandidate);
+
+  if (candIsWin && !rootIsWin) {
+    return false;
+  }
+
+  if (rootIsWin) {
+    if (trimmedCandidate.startsWith("/") && !candIsWin) {
+      return false;
+    }
+    const winRoot = path.win32.resolve(trimmedRoot.replace(/\//g, "\\"));
+    const winTarget = path.win32.resolve(
+      winRoot,
+      trimmedCandidate.replace(/\//g, "\\")
+    );
+    const rootLower = winRoot.toLowerCase();
+    const targetLower = winTarget.toLowerCase();
+    const rootWithSep = rootLower.endsWith("\\") ? rootLower : `${rootLower}\\`;
+    return targetLower === rootLower || targetLower.startsWith(rootWithSep);
+  }
+
+  const posixRoot = path.posix.resolve(trimmedRoot.replace(/\\/g, "/"));
+  const posixResolved = path.posix.resolve(
+    posixRoot,
+    trimmedCandidate.replace(/\\/g, "/")
+  );
+  const rootWithSlash = posixRoot === "/" ? "/" : `${posixRoot}/`;
+  return posixResolved === posixRoot || posixResolved.startsWith(rootWithSlash);
+}
+
+function isExternalPathCandidate(value: string): boolean {
+  return (
+    value.startsWith("/") ||
+    value === "~" ||
+    value.startsWith("~/") ||
+    /^~[A-Za-z0-9._-]+(?:[/\\]|$)/.test(value) ||
+    WINDOWS_DRIVE_RE.test(value) ||
+    UNC_PATH_RE.test(value)
+  );
 }
 
 function extractCandidateExternalPaths(rawToken: string): string[] {
-  const cleaned = rawToken.replace(/^['"]|['"]$/g, "");
+  const cleaned = normalizeTokenForPathScan(rawToken);
   const candidates: string[] = [];
-  if (cleaned.startsWith("/") || cleaned === "~" || cleaned.startsWith("~/")) {
+  if (isExternalPathCandidate(cleaned)) {
     candidates.push(cleaned);
   }
   const eqIdx = cleaned.indexOf("=");
   if (eqIdx > 0) {
-    const rhs = cleaned.slice(eqIdx + 1).replace(/^['"]|['"]$/g, "");
-    if (rhs.startsWith("/") || rhs === "~" || rhs.startsWith("~/")) {
+    const rhs = normalizeTokenForPathScan(cleaned.slice(eqIdx + 1));
+    if (isExternalPathCandidate(rhs)) {
       candidates.push(rhs);
     }
   }
@@ -104,8 +174,9 @@ export function evaluateCommandPolicy(
     };
   }
 
+  const normalizedForDeny = normalizeCommandForDenyScan(cmd);
   for (const rule of HARD_DENY_PATTERNS) {
-    if (rule.pattern.test(cmd)) {
+    if (rule.pattern.test(cmd) || rule.pattern.test(normalizedForDeny)) {
       return {
         decision: "deny",
         risk: "high",
@@ -118,7 +189,11 @@ export function evaluateCommandPolicy(
   const tokens = cmd.split(/[\s;|&`()<>]+/).filter(Boolean);
   for (const rawTok of tokens) {
     for (const candidate of extractCandidateExternalPaths(rawTok)) {
-      if (candidate === "~" || candidate.startsWith("~/")) {
+      if (
+        candidate === "~" ||
+        candidate.startsWith("~/") ||
+        /^~[A-Za-z0-9._-]+(?:[/\\]|$)/.test(candidate)
+      ) {
         return {
           decision: "deny",
           risk: "high",
@@ -142,7 +217,7 @@ export function evaluateCommandPolicy(
       decision: "ask",
       risk: "high",
       reason:
-        "Compound shell expression (; & && || | () $() $VAR ` > < newline) requires Director approval",
+        "Compound shell expression (; & && || | () $() $VAR $'...' ` > < newline) requires Director approval",
     };
   }
 

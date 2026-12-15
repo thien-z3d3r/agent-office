@@ -1,6 +1,8 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 
 const MAX_STDERR_TAIL_CHARS = 4096;
+const MAX_LINE_BUFFER_CHARS = 2 * 1024 * 1024;
 const POST_DONE_EXIT_GRACE_MS = 120;
 
 export type JcodeLineStreamFactory = (args: {
@@ -10,6 +12,24 @@ export type JcodeLineStreamFactory = (args: {
   env: NodeJS.ProcessEnv;
   signal: AbortSignal;
 }) => AsyncIterable<string>;
+
+function killChildTree(child: ReturnType<typeof spawn>): void {
+  const pid = child.pid;
+  if (!pid || child.exitCode !== null) return;
+  if (process.platform === "win32") {
+    execFile("taskkill", ["/pid", String(pid), "/T", "/F"], () => {});
+    return;
+  }
+  try {
+    process.kill(-pid, "SIGTERM");
+  } catch {
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // Child already exited.
+    }
+  }
+}
 
 export const defaultLineStreamFactory: JcodeLineStreamFactory = async function* ({
   binary,
@@ -22,8 +42,11 @@ export const defaultLineStreamFactory: JcodeLineStreamFactory = async function* 
     cwd,
     env,
     signal,
+    detached: process.platform !== "win32",
     stdio: ["ignore", "pipe", "pipe"],
   });
+  const stdoutDecoder = new StringDecoder("utf8");
+  const stderrDecoder = new StringDecoder("utf8");
   let buffer = "";
   let stderrTail = "";
 
@@ -63,9 +86,7 @@ export const defaultLineStreamFactory: JcodeLineStreamFactory = async function* 
         sawDoneEvent = true;
         graceTimer = setTimeout(() => {
           graceTimer = null;
-          if (child.exitCode === null && !child.killed) {
-            child.kill("SIGTERM");
-          }
+          killChildTree(child);
           finishStream(0);
         }, POST_DONE_EXIT_GRACE_MS);
         graceTimer.unref?.();
@@ -78,6 +99,10 @@ export const defaultLineStreamFactory: JcodeLineStreamFactory = async function* 
   const finishStream = (code: number | null) => {
     if (done) return;
     clearTimers();
+    buffer += stdoutDecoder.end();
+    stderrTail = (stderrTail + stderrDecoder.end()).slice(
+      -MAX_STDERR_TAIL_CHARS
+    );
     if (buffer.trim()) {
       queue.push(buffer);
       checkForDoneEvent(buffer);
@@ -97,8 +122,20 @@ export const defaultLineStreamFactory: JcodeLineStreamFactory = async function* 
     wake();
   };
 
+  const onAbort = () => {
+    killChildTree(child);
+    if (!error) {
+      error = new Error("jcode process aborted");
+    }
+    finishStream(null);
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+
   child.stdout.on("data", (chunk: Buffer) => {
-    buffer += chunk.toString("utf8");
+    buffer += stdoutDecoder.write(chunk);
+    if (buffer.length > MAX_LINE_BUFFER_CHARS) {
+      buffer = buffer.slice(-MAX_LINE_BUFFER_CHARS);
+    }
     const lines = buffer.split("\n");
     buffer = lines.pop() ?? "";
     for (const l of lines) {
@@ -112,7 +149,7 @@ export const defaultLineStreamFactory: JcodeLineStreamFactory = async function* 
 
   // Drain stderr continuously so verbose child output never fills the 64 KiB OS pipe buffer.
   child.stderr.on("data", (chunk: Buffer) => {
-    stderrTail = (stderrTail + chunk.toString("utf8")).slice(
+    stderrTail = (stderrTail + stderrDecoder.write(chunk)).slice(
       -MAX_STDERR_TAIL_CHARS
     );
   });
@@ -138,20 +175,31 @@ export const defaultLineStreamFactory: JcodeLineStreamFactory = async function* 
     finishStream(code);
   });
 
-  while (!done || head < queue.length) {
-    if (head < queue.length) {
-      const line = queue[head++]!;
-      if (head >= 256 && head * 2 >= queue.length) {
-        queue.splice(0, head);
-        head = 0;
+  try {
+    while (!done || head < queue.length) {
+      if (head < queue.length) {
+        const line = queue[head++]!;
+        if (head >= 256 && head * 2 >= queue.length) {
+          queue.splice(0, head);
+          head = 0;
+        }
+        yield line;
+      } else if (!done) {
+        await new Promise<void>((r) => {
+          notify = r;
+        });
       }
-      yield line;
-    } else if (!done) {
-      await new Promise<void>((r) => {
-        notify = r;
-      });
+    }
+
+    if (error) throw error;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    clearTimers();
+    if (!done) {
+      killChildTree(child);
+      done = true;
+      child.stdout.destroy();
+      child.stderr.destroy();
     }
   }
-
-  if (error) throw error;
 };

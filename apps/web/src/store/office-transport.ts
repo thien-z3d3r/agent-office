@@ -2,6 +2,7 @@ import type {
   AgentEvent,
   AgentRoleId,
   AutonomyLevel,
+  ModelCatalogEntry,
   ModelsCatalogResponse,
   ObsidianCanvasEdge,
   ObsidianCanvasGraph,
@@ -68,6 +69,18 @@ export type FixtureName =
   | "escalation"
   | "full-ai-pipeline";
 
+function readAccessToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const token =
+      window.localStorage?.getItem("agent-office:access-token") ??
+      window.sessionStorage?.getItem("agent-office:access-token");
+    return token && token.trim().length > 0 ? token.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 async function readApiError(res: Response): Promise<string> {
   try {
     const body = (await res.json()) as { error?: unknown };
@@ -75,6 +88,7 @@ async function readApiError(res: Response): Promise<string> {
       return body.error;
     }
   } catch {
+    // Ignore non-JSON error bodies.
   }
   return `Request failed (${res.status}${res.statusText ? ` ${res.statusText}` : ""})`;
 }
@@ -86,8 +100,20 @@ async function ensureOk(res: Response): Promise<Response> {
   return res;
 }
 
+async function apiFetch(
+  input: string,
+  init: RequestInit = {}
+): Promise<Response> {
+  const token = readAccessToken();
+  const headers = new Headers(init.headers);
+  if (token && !headers.has("authorization")) {
+    headers.set("authorization", `Bearer ${token}`);
+  }
+  return ensureOk(await fetch(input, { ...init, headers }));
+}
+
 export async function fetchOfficeSettings(): Promise<OfficeSettingsResponse> {
-  const res = await ensureOk(await fetch("/api/settings"));
+  const res = await apiFetch("/api/settings");
   const data = (await res.json()) as Partial<OfficeSettingsResponse>;
   return {
     activeProvider: data.activeProvider,
@@ -102,9 +128,7 @@ export async function fetchOfficeSettings(): Promise<OfficeSettingsResponse> {
 export async function fetchAllProviderModels(
   refresh = false
 ): Promise<ModelsCatalogResponse> {
-  const res = await ensureOk(
-    await fetch(`/api/models${refresh ? "?refresh=1" : ""}`)
-  );
+  const res = await apiFetch(`/api/models${refresh ? "?refresh=1" : ""}`);
   return (await res.json()) as ModelsCatalogResponse;
 }
 
@@ -112,58 +136,60 @@ export async function fetchProviderModels(
   providerId: ProviderId,
   refresh = false
 ): Promise<ProviderModelCatalog> {
-  const res = await ensureOk(
-    await fetch(
-      `/api/providers/${encodeURIComponent(providerId)}/models${
-        refresh ? "?refresh=1" : ""
-      }`
-    )
+  const res = await apiFetch(
+    `/api/providers/${encodeURIComponent(providerId)}/models${
+      refresh ? "?refresh=1" : ""
+    }`
+  );
+  return (await res.json()) as ProviderModelCatalog;
+}
+
+export async function syncProviderModels(
+  providerId: ProviderId
+): Promise<ProviderModelCatalog> {
+  const res = await apiFetch(
+    `/api/providers/${encodeURIComponent(providerId)}/models/sync`,
+    { method: "POST" }
   );
   return (await res.json()) as ProviderModelCatalog;
 }
 
 export async function postSecretKey(keyName: string, value: string): Promise<void> {
-  await ensureOk(
-    await fetch("/api/settings/secrets", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ keyName, value }),
-    })
-  );
+  await apiFetch("/api/settings/secrets", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ keyName, value }),
+  });
 }
 
 export async function postTicket(input: SubmitTicketInput): Promise<string | null> {
-  const res = await ensureOk(
-    await fetch("/api/tickets", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(input),
-    })
-  );
+  const res = await apiFetch("/api/tickets", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
   const data = (await res.json()) as { ticket?: { id?: string } };
   return typeof data.ticket?.id === "string" ? data.ticket.id : null;
 }
 
 export async function postApproval(reqId: string, approved: boolean): Promise<void> {
-  await ensureOk(
-    await fetch(`/api/approvals/${encodeURIComponent(reqId)}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ approved }),
-    })
-  );
+  await apiFetch(`/api/approvals/${encodeURIComponent(reqId)}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ approved }),
+  });
 }
 
 export async function postStandup(): Promise<void> {
-  await ensureOk(await fetch("/api/standup", { method: "POST" }));
+  await apiFetch("/api/standup", { method: "POST" });
 }
 
 export async function postFixture(name: FixtureName): Promise<void> {
-  await ensureOk(await fetch(`/api/fixtures/${name}`, { method: "POST" }));
+  await apiFetch(`/api/fixtures/${name}`, { method: "POST" });
 }
 
 export async function fetchPipelineStatus(): Promise<PipelineStatusResponse> {
-  const res = await ensureOk(await fetch("/api/pipeline/status"));
+  const res = await apiFetch("/api/pipeline/status");
   return (await res.json()) as PipelineStatusResponse;
 }
 
@@ -174,9 +200,7 @@ export async function fetchPipelineCanvas(
   profile: "cloud" | "local";
   canvas: ObsidianCanvasGraph | null;
 }> {
-  const res = await ensureOk(
-    await fetch(`/api/pipeline/canvas?profile=${profile}`)
-  );
+  const res = await apiFetch(`/api/pipeline/canvas?profile=${profile}`);
   return (await res.json()) as {
     connected: boolean;
     profile: "cloud" | "local";
@@ -190,13 +214,11 @@ export async function postCompoundLesson(input: {
   category: string;
   lesson: string;
 }): Promise<{ ok: boolean; syncedToObsidian: boolean }> {
-  const res = await ensureOk(
-    await fetch("/api/pipeline/lessons", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(input),
-    })
-  );
+  const res = await apiFetch("/api/pipeline/lessons", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
   return (await res.json()) as { ok: boolean; syncedToObsidian: boolean };
 }
 
@@ -220,13 +242,11 @@ export async function postActiveProvider(
   if (runtime !== undefined) body.runtime = runtime;
   if (model !== undefined) body.model = model;
   if (roleModels !== undefined) body.roleModels = roleModels;
-  const res = await ensureOk(
-    await fetch("/api/provider", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    })
-  );
+  const res = await apiFetch("/api/provider", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
   try {
     const data = (await res.json()) as { event?: unknown };
     const ev = data?.event as Partial<ProviderChangedEvent> | undefined;
@@ -234,6 +254,7 @@ export async function postActiveProvider(
       return ev as ProviderChangedEvent;
     }
   } catch {
+    // Ignore empty response bodies.
   }
   return null;
 }
@@ -247,13 +268,11 @@ export async function postProviderModels(input: {
   roleModels: Partial<Record<AgentRoleId, string>>;
   event: ProviderChangedEvent | null;
 }> {
-  const res = await ensureOk(
-    await fetch("/api/provider/models", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(input),
-    })
-  );
+  const res = await apiFetch("/api/provider/models", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
   const data = (await res.json()) as {
     activeModel?: string | null;
     roleModels?: Partial<Record<AgentRoleId, string>>;
@@ -278,20 +297,45 @@ type ServerMessage =
       roles?: RoleConfig[];
       limits?: OfficeLimits;
     }
-  | { type: "event"; event: AgentEvent };
+  | { type: "event"; event: AgentEvent }
+  | { type: "models.updated"; catalog: ProviderModelCatalog }
+  | { type: "auth.updated"; jcodeAuth: Record<string, JcodeAuthInfo> };
 
 function parseServerMessage(raw: unknown): ServerMessage | null {
   if (typeof raw !== "string") return null;
   try {
     const parsed = JSON.parse(raw) as Partial<ServerMessage> | null;
     if (!parsed || typeof parsed !== "object") return null;
-    if (parsed.type === "snapshot" && parsed.state && typeof parsed.state === "object") {
+    if (
+      parsed.type === "snapshot" &&
+      parsed.state &&
+      typeof parsed.state === "object"
+    ) {
       return parsed as ServerMessage;
     }
-    if (parsed.type === "event" && parsed.event && typeof parsed.event === "object") {
+    if (
+      parsed.type === "event" &&
+      parsed.event &&
+      typeof parsed.event === "object"
+    ) {
+      return parsed as ServerMessage;
+    }
+    if (
+      parsed.type === "models.updated" &&
+      parsed.catalog &&
+      typeof parsed.catalog === "object"
+    ) {
+      return parsed as ServerMessage;
+    }
+    if (
+      parsed.type === "auth.updated" &&
+      parsed.jcodeAuth &&
+      typeof parsed.jcodeAuth === "object"
+    ) {
       return parsed as ServerMessage;
     }
   } catch {
+    // Drop unparseable WS frames.
   }
   return null;
 }
@@ -305,6 +349,8 @@ export interface SocketHandlers {
     limits?: OfficeLimits
   ) => void;
   onEvent: (event: AgentEvent) => void;
+  onModelsUpdated?: (catalog: ProviderModelCatalog) => void;
+  onAuthUpdated?: (jcodeAuth: Record<string, JcodeAuthInfo>) => void;
 }
 
 const WS_BASE_RECONNECT_MS = 1000;
@@ -312,11 +358,16 @@ const WS_MAX_RECONNECT_MS = 15_000;
 
 export function connectOfficeSocket(handlers: SocketHandlers): () => void {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const wsUrl = `${protocol}//${window.location.host}/ws`;
   let ws: WebSocket | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let closed = false;
   let attempt = 0;
+
+  const buildWsUrl = () => {
+    const base = `${protocol}//${window.location.host}/ws`;
+    const token = readAccessToken();
+    return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+  };
 
   const scheduleReconnect = () => {
     if (closed || reconnectTimer !== null) return;
@@ -331,7 +382,7 @@ export function connectOfficeSocket(handlers: SocketHandlers): () => void {
 
   const connect = () => {
     if (closed) return;
-    const socket = new WebSocket(wsUrl);
+    const socket = new WebSocket(buildWsUrl());
     ws = socket;
 
     socket.onopen = () => {
@@ -347,14 +398,22 @@ export function connectOfficeSocket(handlers: SocketHandlers): () => void {
       scheduleReconnect();
     };
 
+    socket.onerror = () => {
+      // Close handler triggers reconnect cleanly.
+    };
+
     socket.onmessage = (msg) => {
       if (closed || ws !== socket) return;
       const data = parseServerMessage(msg.data);
       if (!data) return;
       if (data.type === "snapshot") {
         handlers.onSnapshot(data.state, data.roles, data.limits);
-      } else {
+      } else if (data.type === "event") {
         handlers.onEvent(data.event);
+      } else if (data.type === "models.updated") {
+        handlers.onModelsUpdated?.(data.catalog);
+      } else if (data.type === "auth.updated") {
+        handlers.onAuthUpdated?.(data.jcodeAuth);
       }
     };
   };

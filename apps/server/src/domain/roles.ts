@@ -111,5 +111,5 @@ export function getJcodeToolsFlagForRole(_roleId: AgentRoleId, role: RoleConfig)
     mapped.add("batch");
     return Array.from(mapped).join(",");
   }
-  return "read";
+  return "";
 }

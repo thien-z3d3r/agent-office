@@ -56,7 +56,7 @@ export async function runRoleStage(
       detail: reason,
       targetZone: baseRole.zone,
     });
-    ctx.updateTaskRow(args.ticket.id, args.roleId, "failed", reason);
+    ctx.updateTaskRow(args.ticket.id, args.roleId, "failed", reason, activeProvider);
     return commitTransition(
       ctx,
       args.ticket,
@@ -70,6 +70,16 @@ export async function runRoleStage(
   }
 
   if (args.mode === "live") {
+    if (snapshot.totalCostUsd >= ctx.config.limits.dailyUsd) {
+      return escalatePreRun(
+        `Daily budget exhausted ($${snapshot.totalCostUsd.toFixed(2)} >= $${ctx.config.limits.dailyUsd.toFixed(2)})`
+      );
+    }
+    if (args.ticket.spentUsd >= ctx.config.limits.ticketUsd) {
+      return escalatePreRun(
+        `Ticket budget exhausted ($${args.ticket.spentUsd.toFixed(2)} >= $${ctx.config.limits.ticketUsd.toFixed(2)})`
+      );
+    }
     if (runtimeKind === "scripted") {
       return escalatePreRun(
         `Cannot run live ticket for "${activeProvider}" while activeRuntime is "scripted". Select "jcode" or "ai-sdk" in Providers & OAuth Settings.`
@@ -100,18 +110,29 @@ export async function runRoleStage(
     args.ticket.id,
     args.roleId,
     "running",
-    `Spawned ${subAgentLabel} (${resolvedModel}) on ${activeProvider}`
+    `Spawned ${subAgentLabel} (${resolvedModel}) on ${activeProvider}`,
+    activeProvider
   );
 
   // Skip real git worktree creation in scripted simulation mode to avoid unnecessary repo I/O.
   const safeTicket = args.ticket.id.replace(/[^a-zA-Z0-9_-]/g, "_");
-  const { worktreePath, branch } =
-    args.mode === "scripted"
-      ? {
-          worktreePath: args.ticket.worktreePath ?? `/scripted/${safeTicket}`,
-          branch: args.ticket.branch ?? `agent/${safeTicket}`,
-        }
-      : await ctx.workspace.ensureWorktree(args.ticket.id, args.roleId);
+  let worktreePath: string;
+  let branch: string;
+  try {
+    const ensured =
+      args.mode === "scripted"
+        ? {
+            worktreePath: args.ticket.worktreePath ?? `/scripted/${safeTicket}`,
+            branch: args.ticket.branch ?? `agent/${safeTicket}`,
+          }
+        : await ctx.workspace.ensureWorktree(args.ticket.id, args.roleId);
+    worktreePath = ensured.worktreePath;
+    branch = ensured.branch;
+  } catch (err) {
+    return escalatePreRun(
+      `Failed to prepare worktree: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
 
   const runId = `run-${args.roleId}-${args.ticket.id}-${Date.now()}`;
   const controller = new AbortController();
@@ -189,20 +210,13 @@ export async function runRoleStage(
         if (controller.signal.aborted) {
           return Promise.resolve(false);
         }
-        return new Promise<boolean>((resolve) => {
-          const onAbort = () => resolve(false);
-          controller.signal.addEventListener("abort", onAbort, { once: true });
-          ctx
-            .requestApproval(args.roleId, runId, currentTicket.id, req)
-            .then((approved) => {
-              controller.signal.removeEventListener("abort", onAbort);
-              resolve(approved);
-            })
-            .catch(() => {
-              controller.signal.removeEventListener("abort", onAbort);
-              resolve(false);
-            });
-        });
+        return ctx.requestApproval(
+          args.roleId,
+          runId,
+          currentTicket.id,
+          req,
+          controller.signal
+        );
       },
       askColleague: async (targetRole, question) => {
         if (askColleagueCount >= ctx.config.limits.askAgentPerStage) {
@@ -278,31 +292,19 @@ export async function runRoleStage(
           currentTotalCost > ctx.config.limits.dailyUsd
         ) {
           controller.abort();
-          if (currentTicket.stage !== "Escalated") {
-            currentTicket = transitionTicket(
-              currentTicket,
-              {
-                type: "AGENT_ERROR",
-                reason: `Daily budget exceeded ($${currentTotalCost.toFixed(
-                  2
-                )} > $${ctx.config.limits.dailyUsd.toFixed(2)})`,
-              },
-              limits
-            );
-          }
-          ctx.emit({
-            id: crypto.randomUUID(),
-            ts: Date.now(),
-            t: "ticket.upsert",
-            ticket: currentTicket,
-          });
-          break;
+          const budgetReason =
+            currentTicket.escalationReason ??
+            `Daily budget exceeded ($${currentTotalCost.toFixed(2)} > $${ctx.config.limits.dailyUsd.toFixed(2)})`;
+          throw new Error(budgetReason);
         }
       }
     }
 
     if (timedOut) {
       throw new Error(`Stage timed out after ${stageTimeoutMs}ms`);
+    }
+    if (controller.signal.aborted) {
+      throw new Error("Stage aborted");
     }
 
     flushPendingText();
@@ -320,7 +322,8 @@ export async function runRoleStage(
       currentTicket.id,
       args.roleId,
       currentTicket.stage === "Escalated" ? "failed" : "done",
-      `Completed by ${subAgentLabel}`
+      `Completed by ${subAgentLabel}`,
+      activeProvider
     );
   } catch (err) {
     flushPendingText();
@@ -329,7 +332,10 @@ export async function runRoleStage(
       : err instanceof Error
         ? err.message
         : String(err);
-    const reason = `Active provider "${activeProvider}" (${runtimeKind}) failed on ${args.roleId}: ${rawMsg}. Check credentials or jcode OAuth in Providers & OAuth Settings.`;
+    const reason =
+      currentTicket.stage === "Escalated" && currentTicket.escalationReason
+        ? currentTicket.escalationReason
+        : `Active provider "${activeProvider}" (${runtimeKind}) failed on ${args.roleId}: ${rawMsg}. Check credentials or jcode OAuth in Providers & OAuth Settings.`;
     ctx.store.saveStageRun({
       runId,
       ticketId: currentTicket.id,
@@ -350,16 +356,25 @@ export async function runRoleStage(
       detail: reason,
       targetZone: baseRole.zone,
     });
-    ctx.updateTaskRow(currentTicket.id, args.roleId, "failed", reason);
-    currentTicket = commitTransition(
-      ctx,
-      currentTicket,
-      {
-        type: "AGENT_ERROR",
-        reason,
-      },
-      ctx.getWorkflowLimits()
-    );
+    ctx.updateTaskRow(currentTicket.id, args.roleId, "failed", reason, activeProvider);
+    if (currentTicket.stage !== "Escalated") {
+      currentTicket = commitTransition(
+        ctx,
+        currentTicket,
+        {
+          type: "AGENT_ERROR",
+          reason,
+        },
+        ctx.getWorkflowLimits()
+      );
+    } else {
+      ctx.emit({
+        id: crypto.randomUUID(),
+        ts: Date.now(),
+        t: "ticket.upsert",
+        ticket: currentTicket,
+      });
+    }
   } finally {
     clearFlushTimer();
     if (timeoutTimer) clearTimeout(timeoutTimer);

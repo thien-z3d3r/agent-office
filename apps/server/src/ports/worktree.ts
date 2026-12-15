@@ -19,9 +19,11 @@ export interface WorkspacePort {
     hintText?: string
   ): Promise<WorkspaceSummary>;
   mergeBranchToMain(branch: string, commitMessage: string): Promise<string>;
+  removeWorktree?(ticketId: string): Promise<void>;
   runShellCommand(
     worktreePath: string,
     command: string,
-    timeoutMs?: number
+    timeoutMs?: number,
+    signal?: AbortSignal
   ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
 }

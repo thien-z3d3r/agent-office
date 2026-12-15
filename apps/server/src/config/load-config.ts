@@ -21,16 +21,26 @@ export function expandHomePath(rawPath: string): string {
 }
 
 export function resolveJcodeBinary(configured?: string): string {
+  const configuredTrimmed = configured?.trim();
+  if (configuredTrimmed && configuredTrimmed !== "jcode") {
+    return expandHomePath(configuredTrimmed);
+  }
   const fromEnv = process.env["JCODE_BINARY"]?.trim();
-  const candidate = fromEnv || configured?.trim();
-  if (candidate && candidate !== "jcode") {
-    return expandHomePath(candidate);
+  if (fromEnv) {
+    return expandHomePath(fromEnv);
   }
-  const localBin = path.join(os.homedir(), ".local", "bin", "jcode");
-  if (fs.existsSync(localBin)) {
-    return localBin;
+  const localDir = path.join(os.homedir(), ".local", "bin");
+  const candidates =
+    process.platform === "win32"
+      ? ["jcode.exe", "jcode.cmd", "jcode"]
+      : ["jcode"];
+  for (const name of candidates) {
+    const full = path.join(localDir, name);
+    if (fs.existsSync(full)) {
+      return full;
+    }
   }
-  return candidate || "jcode";
+  return configuredTrimmed || "jcode";
 }
 
 export function loadOfficeConfig(
@@ -60,13 +70,14 @@ export function resolveOrCreateMasterKey(dbPath: string): string {
   const dataDir = path.dirname(path.resolve(dbPath));
   fs.mkdirSync(dataDir, { recursive: true });
   const keyFile = path.join(dataDir, ".master-key");
-  try {
+  if (fs.existsSync(keyFile)) {
     const existing = fs.readFileSync(keyFile, "utf8").trim();
-    if (existing.length >= 32) {
-      return existing;
+    if (existing.length < 32) {
+      throw new Error(
+        `Master key file "${keyFile}" is corrupted (expected >= 32 characters). Restore it or set OFFICE_MASTER_KEY.`
+      );
     }
-  } catch {
-    // Generate a fresh key file when missing.
+    return existing;
   }
   const generated = crypto.randomBytes(32).toString("hex");
   fs.writeFileSync(keyFile, `${generated}\n`, { encoding: "utf8", mode: 0o600 });
@@ -114,7 +125,16 @@ export function bootstrapIsolatedSandboxRepo(
     fs.cpSync(resolvedSeed, resolvedRuntime, {
       recursive: true,
       force: true,
-      filter: (src) => path.basename(src) !== ".git",
+      filter: (src) => {
+        const base = path.basename(src);
+        if (base === ".git" || base === ".env" || base.startsWith(".env.")) {
+          return false;
+        }
+        if (base.endsWith(".pem") || base.endsWith(".key")) {
+          return false;
+        }
+        return true;
+      },
     });
   } else {
     fs.writeFileSync(

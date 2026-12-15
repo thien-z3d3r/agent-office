@@ -7,27 +7,96 @@ export interface ParsedToolCall {
   args: Record<string, string>;
 }
 
+function normalizeToolArgs(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v === undefined || v === null) continue;
+    out[k] = typeof v === "string" ? v : JSON.stringify(v);
+  }
+  return out;
+}
+
+function extractBalancedJsonObject(
+  source: string,
+  startIdx: number
+): { jsonText: string; endIdx: number } | null {
+  let i = startIdx;
+  while (i < source.length && /\s/.test(source[i]!)) {
+    i++;
+  }
+  if (source[i] !== "{") {
+    return null;
+  }
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let pos = i; pos < source.length; pos++) {
+    const ch = source[pos]!;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        return {
+          jsonText: source.slice(i, pos + 1),
+          endIdx: pos + 1,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
 export function parseStructuredToolBlocks(text: string): ParsedToolCall[] {
   const calls: ParsedToolCall[] = [];
-  const regex = /```tool\s*\n([\s\S]*?)```/g;
+  const openerRegex = /```tool\s*\r?\n/g;
   let match: RegExpExecArray | null;
-  while ((match = regex.exec(text)) !== null) {
+
+  while ((match = openerRegex.exec(text)) !== null) {
+    const bodyStart = match.index + match[0].length;
+    const extracted = extractBalancedJsonObject(text, bodyStart);
+    if (!extracted) {
+      continue;
+    }
     try {
-      const parsed = JSON.parse(match[1]!.trim()) as {
-        tool?: string;
-        args?: Record<string, string>;
+      const parsed = JSON.parse(extracted.jsonText) as {
+        tool?: unknown;
+        args?: unknown;
       };
-      if (parsed.tool) {
+      if (typeof parsed.tool === "string" && parsed.tool.trim()) {
         calls.push({
           id: crypto.randomUUID(),
-          tool: parsed.tool,
-          args: parsed.args ?? {},
+          tool: parsed.tool.trim(),
+          args: normalizeToolArgs(parsed.args),
         });
       }
     } catch {
-      // Skip malformed JSON fences in model prose without failing the turn.
+      // Skip malformed JSON blocks in model prose without failing the turn.
     }
+    const closingIdx = text.indexOf("```", extracted.endIdx);
+    openerRegex.lastIndex =
+      closingIdx !== -1 ? closingIdx + 3 : extracted.endIdx;
   }
+
   return calls;
 }
 

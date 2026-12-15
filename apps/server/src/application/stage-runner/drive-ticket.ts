@@ -71,6 +71,7 @@ export async function driveTicket(
     }
   };
 
+  try {
   while (ticket.stage !== "Done" && ticket.stage !== "Escalated") {
     if (signal?.aborted) {
       ticket = commitTransition(
@@ -210,7 +211,7 @@ export async function driveTicket(
         },
       });
       if (ticket.stage === "Escalated") {
-        emitPipelineStage(ctx, ticket.id, "S5", "failed", {
+        emitPipelineStage(ctx, ticket.id, "S2", "failed", {
           summary: ticket.escalationReason ?? "Design stage failed",
         });
         break;
@@ -405,7 +406,7 @@ export async function driveTicket(
         break;
       }
 
-      const qaVerdict = inferQaVerdict(qaOutput || "PASS");
+      const qaVerdict = inferQaVerdict(qaOutput);
       if (qaVerdict !== "PASS") {
         const bugReport =
           qaOutput.slice(0, 240) || `QA reported ${qaVerdict}`;
@@ -480,7 +481,7 @@ export async function driveTicket(
       let approved = autoApproveMerge;
       if (!autoApproveMerge) {
         approved = await ctx.requestApproval(
-          "tl",
+          "devops",
           `run-merge-${ticket.id}`,
           ticket.id,
           {
@@ -490,7 +491,8 @@ export async function driveTicket(
             reason: `Ticket ${ticket.id} passed review${
               ticket.size !== "S" ? " & QA" : ""
             } and is ready to merge to main.`,
-          }
+          },
+          signal
         );
       }
 
@@ -510,8 +512,33 @@ export async function driveTicket(
         break;
       }
 
+      const mergeBranch = ticket.branch ?? `agent/${ticket.id}`;
+      if (mode === "live") {
+        try {
+          await ctx.workspace.mergeBranchToMain(
+            mergeBranch,
+            `feat(${ticket.id}): ${ticket.title}`
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          emitPipelineStage(ctx, ticket.id, "S7", "failed", {
+            summary: `Merge failed: ${msg}`,
+          });
+          ticket = commitTransition(
+            ctx,
+            ticket,
+            {
+              type: "AGENT_ERROR",
+              reason: `Git merge failed for ${mergeBranch}: ${msg}`,
+            },
+            limits
+          );
+          break;
+        }
+      }
+
       emitPipelineStage(ctx, ticket.id, "S7", "passed", {
-        summary: `Verified & Director-approved merge of ${ticket.branch ?? ticket.id} -> main`,
+        summary: `Verified & Director-approved merge of ${mergeBranch} -> main`,
       });
 
       ticket = commitTransition(
@@ -530,6 +557,17 @@ export async function driveTicket(
         status: "done",
         detail: `Shipped ${ticket.id} to main`,
       });
+    }
+  }
+  } catch (err) {
+    if (ticket.stage !== "Done" && ticket.stage !== "Escalated") {
+      const reason = err instanceof Error ? err.message : String(err);
+      ticket = commitTransition(
+        ctx,
+        ticket,
+        { type: "AGENT_ERROR", reason },
+        limits
+      );
     }
   }
 

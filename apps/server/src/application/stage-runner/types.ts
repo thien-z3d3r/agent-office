@@ -3,6 +3,7 @@ import type {
   AgentRoleId,
   OfficeConfig,
   OfficeStateSnapshot,
+  ProviderId,
   RoleConfig,
   RuntimeKind,
   TaskTableRow,
@@ -30,12 +31,14 @@ export interface StageRunnerContext {
     ticketId: string,
     role: AgentRoleId,
     status: TaskTableRow["status"],
-    outputPreview?: string
+    outputPreview?: string,
+    providerOverride?: ProviderId
   ): void;
   requestApproval(
     agentId: AgentRoleId,
     runId: string,
     ticketId: string,
-    req: ApprovalCallbackRequest
+    req: ApprovalCallbackRequest,
+    signal?: AbortSignal
   ): Promise<boolean>;
 }

@@ -265,7 +265,7 @@ test("AiSdkRuntimeAdapter executes ReAct tool loop, enforces command policy appr
     );
   } finally {
     store.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -621,8 +621,11 @@ test("Task-completion performance: slim worker JCODE_HOME, role tool flags, NDJS
   try {
     const slimDir = ensureSlimWorkerJcodeHome(fakeSrc, fakeDst);
     assert.equal(slimDir, fakeDst);
-    assert.ok(
-      fs.lstatSync(path.join(fakeDst, "antigravity_oauth.json")).isSymbolicLink()
+    const dstOauthPath = path.join(fakeDst, "antigravity_oauth.json");
+    assert.equal(fs.existsSync(dstOauthPath), true);
+    assert.equal(
+      fs.readFileSync(dstOauthPath, "utf8"),
+      '{"token":"secret"}'
     );
     assert.equal(
       fs.readFileSync(path.join(fakeDst, "mcp.json"), "utf8").trim(),
@@ -691,7 +694,6 @@ test("GitWorktreeAdapter shares worktree, enforces standalone git repo guard, av
   });
 
   try {
-    // Safety guard refuses nested subdirectory inside parent git repo.
     const nestedGuard = new GitWorktreeAdapter(nestedDir, wtDir);
     await assert.rejects(
       () => nestedGuard.ensureWorktree("T-BAD", "be"),
@@ -720,7 +722,6 @@ test("GitWorktreeAdapter shares worktree, enforces standalone git repo guard, av
     assert.ok(diff.includes("src/new-helper.ts"));
     assert.ok(diff.includes("export const mul"));
 
-    // Verify untracked file stayed untracked (??) and was NOT staged via git add -N.
     const statusAfterDiff = execFileSync("git", ["status", "--short"], {
       cwd: beWt.worktreePath,
       encoding: "utf8",
@@ -814,7 +815,7 @@ test("AiSdkRuntimeAdapter supports surgical edit, async grep, and parallel read/
     assert.ok(updated.includes("export function mul"));
   } finally {
     store.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -862,18 +863,452 @@ test("GitWorktreeAdapter defers worktreesDir creation until ensureWorktree and s
     const { worktreePath } = await adapter.ensureWorktree("T-SYM", "be");
     assert.equal(fs.existsSync(worktreesDir), true);
 
-    fs.symlinkSync(outsideFile, path.join(worktreePath, "leak-link.txt"));
+    const outsideSubdir = path.join(tmpRoot, "outside-dir");
+    fs.mkdirSync(outsideSubdir, { recursive: true });
+    fs.writeFileSync(path.join(outsideSubdir, "secret.txt"), "OUTSIDE_DIR_SECRET\n", "utf8");
+    let createdFileSymlink = false;
+    try {
+      fs.symlinkSync(outsideFile, path.join(worktreePath, "leak-link.txt"));
+      createdFileSymlink = true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EPERM") throw err;
+    }
+    fs.symlinkSync(
+      outsideSubdir,
+      path.join(worktreePath, "leak-dir"),
+      process.platform === "win32" ? "junction" : "dir"
+    );
     fs.writeFileSync(path.join(worktreePath, "normal.txt"), "safe-file\n", "utf8");
 
     const diff = await adapter.getDiff(worktreePath);
-    assert.equal(
-      diff.includes("TOP_SECRET_OUTSIDE_CONTENT"),
-      false,
-      "getDiff must never dereference untracked symlinks outside worktree"
-    );
+    if (createdFileSymlink) {
+      assert.equal(
+        diff.includes("TOP_SECRET_OUTSIDE_CONTENT"),
+        false,
+        "getDiff must never dereference untracked symlinks outside worktree"
+      );
+    }
+    assert.equal(diff.includes("OUTSIDE_DIR_SECRET"), false);
     assert.ok(diff.includes("safe-file"));
+
+    const missingRes = await adapter.runShellCommand(
+      path.join(tmpRoot, "does-not-exist"),
+      "echo should-not-run"
+    );
+    assert.equal(missingRes.exitCode, 1);
+    assert.match(missingRes.stderr, /does not exist/i);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
 
+
+test("getJcodeToolsFlagForRole does not grant unconfigured read access and ai-sdk + grep block symlink/junction escapes", async () => {
+  const emTools = getJcodeToolsFlagForRole("em", {
+    ...beRole,
+    id: "em",
+    tools: ["board.triage", "board.assign", "ask_agent"],
+  });
+  assert.equal(emTools, "");
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ao-junction-esc-"));
+  const wtDir = path.join(tmpRoot, "wt");
+  const outsideDir = path.join(tmpRoot, "outside");
+  fs.mkdirSync(wtDir, { recursive: true });
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(path.join(outsideDir, "secret.txt"), "OUTSIDE_SECRET\n", "utf8");
+  fs.symlinkSync(
+    outsideDir,
+    path.join(wtDir, "escape-dir"),
+    process.platform === "win32" ? "junction" : "dir"
+  );
+
+  const grepRes = await runFastWorktreeGrep(wtDir, "OUTSIDE_SECRET", "escape-dir");
+  assert.match(grepRes, /Escaped worktree/);
+
+  const store = new SQLiteOfficeStore(":memory:");
+  store.setSecret("KIMI_API_KEY", "sk-kimi-sec");
+  const workspace = createMemoryWorkspace(wtDir);
+  let turn = 0;
+  let observed = "";
+  const adapter = new AiSdkRuntimeAdapter(store, workspace, async ({ messages }) => {
+    turn++;
+    if (turn === 1) {
+      return {
+        text: "Trying escape",
+        toolCalls: [
+          { id: "c1", tool: "read", args: { path: "escape-dir/secret.txt" } },
+          { id: "c2", tool: "write", args: { path: "escape-dir/pwn.txt", content: "pwn" } },
+        ],
+        inTok: 10,
+        outTok: 10,
+        costUsd: 0.001,
+      };
+    }
+    observed = messages.at(-1)?.content ?? "";
+    return { text: "Done", toolCalls: [], inTok: 10, outTok: 5, costUsd: 0.001 };
+  });
+
+  try {
+    for await (const _ev of adapter.run({
+      runId: "r-esc",
+      ticket: sampleTicket,
+      role: beRole,
+      provider: "kimi_code",
+      runtime: "ai-sdk",
+      prompt: "Check security",
+      worktreePath: wtDir,
+      signal: new AbortController().signal,
+      requestApproval: async () => true,
+    })) {
+      void _ev;
+    }
+    assert.ok(!observed.includes("OUTSIDE_SECRET"));
+    assert.equal(fs.existsSync(path.join(outsideDir, "pwn.txt")), false);
+  } finally {
+    store.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("Task 5 runtime hardening: tool-parser handles inner code fences, provider-invokers enforce SSRF + capability dispatch + retries + pricing, and jcode handles stream errors & UTF-8 splits", async () => {
+  const { parseStructuredToolBlocks } = await import(
+    "../src/adapters/runtimes/ai-sdk/tool-parser.ts"
+  );
+  const { defaultProviderInvoker } = await import(
+    "../src/adapters/runtimes/ai-sdk/provider-invokers.ts"
+  );
+
+  // Embedded ```ts fence inside JSON string content must not truncate the ```tool block.
+  const fencedMd = [
+    "Writing docs now:",
+    "```tool",
+    JSON.stringify({
+      tool: "write",
+      args: {
+        path: "GUIDE.md",
+        content: "# Guide\n\n```ts\nconst x = 1;\n```\nDone.",
+      },
+    }),
+    "```",
+  ].join("\n");
+  const parsedBlocks = parseStructuredToolBlocks(fencedMd);
+  assert.equal(parsedBlocks.length, 1);
+  assert.equal(parsedBlocks[0]?.tool, "write");
+  assert.ok(parsedBlocks[0]?.args["content"]?.includes("```ts"));
+
+  // SSRF baseUrl validation in defaultProviderInvoker
+  await assert.rejects(
+    () =>
+      defaultProviderInvoker({
+        provider: "openai_api",
+        apiKey: "sk-test",
+        model: "gpt-4o",
+        baseUrl: "http://169.254.169.254/v1",
+        systemPrompt: "sys",
+        messages: [{ role: "user", content: "hi" }],
+        signal: new AbortController().signal,
+      }),
+    /https:\/\/|private|loopback/i
+  );
+
+  // Gemini uses x-goog-api-key header + systemInstruction + multi-turn contents + pricing
+  const origFetch = globalThis.fetch;
+  try {
+    let seenUrl = "";
+    let seenHeaders: Record<string, string> = {};
+    let seenBody: Record<string, unknown> = {};
+    globalThis.fetch = (async (input, init) => {
+      seenUrl = String(input);
+      seenHeaders = Object.fromEntries(new Headers(init?.headers).entries());
+      seenBody = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: "ok-gem" }] } }],
+          usageMetadata: {
+            promptTokenCount: 1000,
+            candidatesTokenCount: 500,
+            cachedContentTokenCount: 200,
+          },
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+
+    const gemRes = await defaultProviderInvoker({
+      provider: "gemini",
+      apiKey: "AIza-secret",
+      model: "gemini-2.5-pro",
+      systemPrompt: "Be strict",
+      messages: [
+        { role: "user", content: "q1" },
+        { role: "assistant", content: "a1" },
+        { role: "user", content: "q2" },
+      ],
+      pricing: { inputPer1M: 1.25, outputPer1M: 10, cachedInputPer1M: 0.31 },
+      signal: new AbortController().signal,
+    });
+    assert.equal(seenUrl.includes("key="), false);
+    assert.equal(seenHeaders["x-goog-api-key"], "AIza-secret");
+    assert.ok(seenBody["systemInstruction"]);
+    assert.equal((seenBody["contents"] as Array<{ role: string }>).length, 3);
+    assert.equal((seenBody["contents"] as Array<{ role: string }>)[1]?.role, "model");
+    assert.equal(gemRes.inTok, 1000);
+
+    // OpenAI o3/gpt-5 capability dispatch + 429 retry + /responses mode
+    let openaiAttempts = 0;
+    let openaiBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+    globalThis.fetch = (async (input, init) => {
+      openaiAttempts++;
+      const urlStr = String(input);
+      const parsedBody = JSON.parse(String(init?.body ?? "{}"));
+      openaiBodies.push({ url: urlStr, body: parsedBody });
+      if (openaiAttempts === 1) {
+        return new Response("rate limited", {
+          status: 429,
+          headers: { "retry-after": "0" },
+        });
+      }
+      if (urlStr.endsWith("/responses")) {
+        return new Response(
+          JSON.stringify({
+            output_text: "ok-responses",
+            usage: { input_tokens: 100, output_tokens: 50 },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: "ok-chat" } }],
+          usage: { prompt_tokens: 100, completion_tokens: 50 },
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+
+    const chatRes = await defaultProviderInvoker({
+      provider: "openai_api",
+      apiKey: "sk-test",
+      model: "o3",
+      capabilities: {
+        tools: true,
+        reasoning: true,
+        vision: false,
+        promptCaching: true,
+        streaming: true,
+        apiStyle: "openai-chat",
+      },
+      systemPrompt: "Reason deeply",
+      messages: [{ role: "user", content: "solve" }],
+      signal: new AbortController().signal,
+    });
+    assert.equal(chatRes.text, "ok-chat");
+    assert.equal(openaiAttempts, 2);
+    assert.equal("max_tokens" in openaiBodies[1]!.body, false);
+    assert.equal("temperature" in openaiBodies[1]!.body, false);
+    assert.ok("max_completion_tokens" in openaiBodies[1]!.body);
+
+    const respRes = await defaultProviderInvoker({
+      provider: "openai_api",
+      apiKey: "sk-test",
+      model: "gpt-5.3-codex",
+      capabilities: {
+        tools: true,
+        reasoning: true,
+        vision: true,
+        promptCaching: true,
+        streaming: true,
+        apiStyle: "openai-responses",
+      },
+      systemPrompt: "Code",
+      messages: [{ role: "user", content: "write" }],
+      signal: new AbortController().signal,
+    });
+    assert.equal(respRes.text, "ok-responses");
+    assert.ok(openaiBodies.at(-1)!.url.endsWith("/responses"));
+
+    // 404 model_not_found sets isModelNotFound and invokes onModelError hook in AiSdkRuntimeAdapter
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ error: { code: "model_not_found", message: "No such model" } }),
+        { status: 404 }
+      )) as typeof fetch;
+
+    const store = new SQLiteOfficeStore(":memory:");
+    store.setSecret("OPENAI_API_KEY", "sk-oai");
+    let reportedDriftModel = "";
+    const wtTmp = fs.mkdtempSync(path.join(os.tmpdir(), "ao-aisdk-drift-"));
+    try {
+      const aiAdapter = new AiSdkRuntimeAdapter(
+        store,
+        createMemoryWorkspace(wtTmp),
+        defaultProviderInvoker,
+        3,
+        undefined,
+        {
+          onModelError: (_provider, modelId) => {
+            reportedDriftModel = modelId;
+          },
+          resolveModelEntry: (_provider, spec) =>
+            spec === "auto:reasoning"
+              ? {
+                  id: "o3-live",
+                  label: "o3 Live",
+                  tier: "reasoning",
+                  capabilitySummary: "test",
+                  source: "live",
+                  available: true,
+                }
+              : undefined,
+        }
+      );
+
+      await assert.rejects(async () => {
+        for await (const _ev of aiAdapter.run({
+          runId: "r-drift",
+          ticket: sampleTicket,
+          role: beRole,
+          provider: "openai_api",
+          runtime: "ai-sdk",
+          model: "auto:reasoning",
+          prompt: "hello",
+          worktreePath: wtTmp,
+          signal: new AbortController().signal,
+          requestApproval: async () => true,
+        })) {
+          void _ev;
+        }
+      });
+      assert.equal(reportedDriftModel, "o3-live");
+    } finally {
+      store.close();
+      fs.rmSync(wtTmp, { recursive: true, force: true });
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // parseJcodeNdjsonLineToEvents serializes object tool input cleanly (no [object Object])
+  const objToolEvents = parseJcodeNdjsonLineToEvents(
+    JSON.stringify({
+      type: "tool_start",
+      tool: "bash",
+      call_id: "c-obj",
+      input: { command: "npm test" },
+    }),
+    {
+      agentId: "be",
+      runId: "r-ndjson",
+      ticketId: "T-1",
+      provider: "antigravity",
+      zone: "engineering",
+    }
+  );
+  assert.equal(objToolEvents[0]?.t, "tool.start");
+  if (objToolEvents[0]?.t === "tool.start") {
+    assert.equal(objToolEvents[0].summary.includes("[object Object]"), false);
+    assert.equal(objToolEvents[0].summary.includes("npm test"), true);
+  }
+
+  // JcodeRuntimeAdapter rejects when NDJSON emits { type: "error" } instead of completing as done
+  const storeErr = new SQLiteOfficeStore(":memory:");
+  const jcodeErrAdapter = new JcodeRuntimeAdapter(
+    storeErr,
+    "jcode",
+    async function* () {
+      yield JSON.stringify({ type: "error", message: "Upstream model overloaded" });
+    }
+  );
+  const errEvents: AgentEvent[] = [];
+  await assert.rejects(async () => {
+    for await (const ev of jcodeErrAdapter.run({
+      runId: "r-jcode-err",
+      ticket: sampleTicket,
+      role: beRole,
+      provider: "antigravity",
+      runtime: "jcode",
+      prompt: "Run",
+      worktreePath: process.cwd(),
+      signal: new AbortController().signal,
+      requestApproval: async () => false,
+    })) {
+      errEvents.push(ev);
+    }
+  }, /Upstream model overloaded/);
+  assert.equal(errEvents.some((e) => e.t === "agent.status" && e.status === "done"), false);
+  storeErr.close();
+
+  // defaultLineStreamFactory preserves split multi-byte UTF-8 sequences without U+FFFD
+  const utfChunks: string[] = [];
+  for await (const line of defaultLineStreamFactory({
+    binary: process.execPath,
+    cliArgs: [
+      "-e",
+      'const b = Buffer.from(JSON.stringify({ type: "text", delta: "héllo 🚀" }) + "\\n", "utf8"); process.stdout.write(b.subarray(0, 29)); setTimeout(() => process.stdout.end(b.subarray(29)), 20);',
+    ],
+    cwd: process.cwd(),
+    env: process.env,
+    signal: new AbortController().signal,
+  })) {
+    utfChunks.push(line);
+  }
+  assert.equal(utfChunks.join("").includes("\uFFFD"), false);
+  assert.ok(utfChunks.join("").includes("🚀"));
+});
+
+test("createOfficeSystem forwards runtimeHooks and resolveCatalogModelEntry resolves auto:<tier> aliases with curated fallback", async () => {
+  const { createOfficeSystem, resolveCatalogModelEntry } = await import(
+    "../src/index.ts"
+  );
+
+  const liveEntry = resolveCatalogModelEntry("claude", "auto:coding", [
+    {
+      id: "claude-sonnet-4-6-live",
+      label: "Sonnet 4.6",
+      tier: "coding",
+      capabilitySummary: "coding",
+      source: "live",
+      available: true,
+    },
+  ]);
+  assert.equal(liveEntry?.id, "claude-sonnet-4-6-live");
+
+  const curatedFallback = resolveCatalogModelEntry("claude", "auto:fast");
+  assert.ok(curatedFallback?.id.includes("haiku"));
+
+  let errorHookCalled = false;
+  const sys = createOfficeSystem({
+    dbPath: ":memory:",
+    runtimeHooks: {
+      resolveModelEntry: (_p, spec) => ({
+        id: spec === "auto:coding" ? "resolved-hook-model" : spec,
+        label: "Hook",
+        tier: "coding",
+        capabilitySummary: "hook",
+        source: "live",
+        available: true,
+      }),
+      onModelError: () => {
+        errorHookCalled = true;
+      },
+    },
+  });
+  try {
+    sys.store.setSecret("OPENAI_API_KEY", "sk-test-hook");
+    const aiSdk = sys.runtimes.get("ai-sdk") as unknown as {
+      options?: {
+        resolveModelEntry?: (p: string, s: string) => { id: string } | undefined;
+        onModelError?: (p: string, m: string) => void;
+      };
+    };
+    assert.equal(
+      aiSdk.options?.resolveModelEntry?.("openai_api", "auto:coding")?.id,
+      "resolved-hook-model"
+    );
+    aiSdk.options?.onModelError?.("openai_api", "resolved-hook-model");
+    assert.equal(errorHookCalled, true);
+  } finally {
+    sys.store.close();
+  }
+});

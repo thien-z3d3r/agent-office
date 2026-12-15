@@ -9,9 +9,11 @@ import {
   type ProviderModelCatalog,
   type RuntimeKind,
 } from "@agent-office/protocol";
+import type { ModelSyncService } from "../../../application/model-sync-service.ts";
 import type { OfficeOrchestrator } from "../../../application/orchestrator.ts";
 import { resolveJcodeBinary } from "../../../config/load-config.ts";
 import {
+  detectPinnedModelDrift,
   mergeCuratedAndDiscoveredModels,
   validateModelString,
 } from "../../../domain/model-catalog.ts";
@@ -39,30 +41,58 @@ export async function handleProviderRoutes(args: {
   orchestrator: OfficeOrchestrator;
   secrets: SecretStorePort;
   modelDiscovery: ModelDiscoveryPort;
+  modelSync?: ModelSyncService;
   cors: CorsContext;
 }): Promise<boolean> {
-  const { req, res, url, orchestrator, secrets, modelDiscovery, cors } = args;
+  const {
+    req,
+    res,
+    url,
+    orchestrator,
+    secrets,
+    modelDiscovery,
+    modelSync,
+    cors,
+  } = args;
 
   const buildProviderCatalog = async (
     provider: ProviderId,
     forceRefresh: boolean
   ): Promise<ProviderModelCatalog> => {
+    if (modelSync) {
+      return modelSync.syncProvider(provider, {
+        forceRefresh,
+        notify: forceRefresh,
+      });
+    }
     const snap = orchestrator.getSnapshot();
     const discovery = await modelDiscovery.discoverModels(provider, {
       forceRefresh,
     });
     const isCurrent = provider === snap.activeProvider;
+    const models = mergeCuratedAndDiscoveredModels(
+      provider,
+      discovery.discoveredModels ?? discovery.discoveredIds
+    );
+    const activeModel = isCurrent ? snap.activeModel ?? null : null;
+    const roleModels = isCurrent ? snap.roleModels : {};
+    const deprecatedPinnedModels = detectPinnedModelDrift(
+      models,
+      activeModel,
+      roleModels
+    );
     return {
       provider,
       defaultModel: PROVIDER_METADATA[provider].defaultModel,
-      activeModel: isCurrent ? snap.activeModel ?? null : null,
-      roleModels: isCurrent ? snap.roleModels : {},
+      activeModel,
+      roleModels,
       source: discovery.source,
-      models: mergeCuratedAndDiscoveredModels(
-        provider,
-        discovery.discoveredIds
-      ),
+      models,
       discoveredAt: discovery.discoveredAt,
+      syncStatus: discovery.syncStatus,
+      syncError: discovery.syncError ?? null,
+      deprecatedPinnedModels:
+        deprecatedPinnedModels.length > 0 ? deprecatedPinnedModels : undefined,
     };
   };
 
@@ -156,10 +186,41 @@ export async function handleProviderRoutes(args: {
     return true;
   }
 
+  const providerSyncMatch = url.pathname.match(
+    /^\/api\/providers\/([^/]+)\/models\/sync$/
+  );
+  if (req.method === "POST" && providerSyncMatch) {
+    let rawProvider = "";
+    try {
+      rawProvider = decodeURIComponent(providerSyncMatch[1] ?? "");
+    } catch {
+      sendJson(req, res, 400, { error: "Invalid provider id" }, cors);
+      return true;
+    }
+    const parsedProvider = ProviderIdSchema.safeParse(rawProvider);
+    if (!parsedProvider.success) {
+      sendJson(req, res, 400, { error: "Invalid provider id" }, cors);
+      return true;
+    }
+    const snap = orchestrator.getSnapshot();
+    const catalog = await buildProviderCatalog(parsedProvider.data, true);
+    sendJson(
+      req,
+      res,
+      200,
+      {
+        ...catalog,
+        activeProvider: snap.activeProvider,
+        activeRuntime: snap.activeRuntime,
+      },
+      cors
+    );
+    return true;
+  }
+
   if (req.method === "POST" && url.pathname === "/api/settings/secrets") {
     const body = await readJsonBody(req);
     const keyName = String(body["keyName"] ?? "");
-    const value = String(body["value"] ?? "");
     if (!MANAGED_SECRET_KEY_SET.has(keyName)) {
       sendJson(
         req,
@@ -170,8 +231,22 @@ export async function handleProviderRoutes(args: {
       );
       return true;
     }
-    secrets.setSecret(keyName, value);
-    modelDiscovery.clearCache();
+    if (typeof body["value"] !== "string") {
+      sendJson(
+        req,
+        res,
+        400,
+        { error: "Secret value must be a string" },
+        cors
+      );
+      return true;
+    }
+    secrets.setSecret(keyName, body["value"]);
+    if (modelSync) {
+      await modelSync.onSecretUpdated(keyName);
+    } else {
+      modelDiscovery.clearCache();
+    }
     sendJson(
       req,
       res,
@@ -291,26 +366,33 @@ export async function handleProviderRoutes(args: {
       resetRoles = body["resetRoles"];
     }
 
-    const event = orchestrator.setModelConfig({
-      model,
-      roleModels,
-      resetRoles,
-    });
-    const snap = orchestrator.getSnapshot();
-    sendJson(
-      req,
-      res,
-      200,
-      {
-        ok: true,
-        activeProvider: snap.activeProvider,
-        activeRuntime: snap.activeRuntime,
-        activeModel: snap.activeModel ?? null,
-        roleModels: snap.roleModels,
-        event,
-      },
-      cors
-    );
+    try {
+      const event = orchestrator.setModelConfig({
+        model,
+        roleModels,
+        resetRoles,
+      });
+      const snap = orchestrator.getSnapshot();
+      sendJson(
+        req,
+        res,
+        200,
+        {
+          ok: true,
+          activeProvider: snap.activeProvider,
+          activeRuntime: snap.activeRuntime,
+          activeModel: snap.activeModel ?? null,
+          roleModels: snap.roleModels,
+          event,
+        },
+        cors
+      );
+    } catch (err) {
+      throw new HttpError(
+        400,
+        err instanceof Error ? err.message : String(err)
+      );
+    }
     return true;
   }
 

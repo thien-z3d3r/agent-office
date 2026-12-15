@@ -5,6 +5,8 @@
   "type": "module",
   "main": "./src/index.ts",
   "dependencies": {
-    "@agent-office/protocol": "*"
+    "@agent-office/protocol": "*",
+    "ws": "^8.18.0",
+    "yaml": "^2.6.1"
   }
 }

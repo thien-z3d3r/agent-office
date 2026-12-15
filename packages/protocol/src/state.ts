@@ -8,6 +8,8 @@ import type {
   AgentRoleId,
   AgentStatus,
   CompoundLessonEntry,
+  ModelCatalogEntry,
+  ModelTier,
   PipelineRunState,
   ProviderId,
   RuntimeKind,
@@ -84,26 +86,53 @@ export function normalizeRoleModels(
   return normalized;
 }
 
+function resolveTierAliasFromCatalog(
+  value: string,
+  catalogModels?: readonly ModelCatalogEntry[]
+): string | null {
+  if (!value.startsWith("auto:") || !catalogModels?.length) {
+    return null;
+  }
+  const tier = value.slice(5) as ModelTier;
+  const availableMatch = catalogModels.find(
+    (m) => m.available && m.tier === tier
+  );
+  if (availableMatch) return availableMatch.id;
+  const anyAvailable = catalogModels.find((m) => m.available);
+  return anyAvailable?.id ?? null;
+}
+
 export function resolveModelForRole(args: {
   provider: ProviderId;
   roleId: AgentRoleId;
   activeModel?: string | null;
   roleModels?: Partial<Record<AgentRoleId, string | null>> | null;
   defaultModel?: string | null;
+  catalogModels?: readonly ModelCatalogEntry[];
 }): string {
+  const explicitDefault = args.defaultModel?.trim();
+  const fallback = explicitDefault || PROVIDER_DEFAULT_MODELS[args.provider];
   const roleOverride = args.roleModels?.[args.roleId]?.trim();
   if (roleOverride) {
+    if (roleOverride.startsWith("auto:")) {
+      return (
+        resolveTierAliasFromCatalog(roleOverride, args.catalogModels) ??
+        (args.catalogModels ? fallback : roleOverride)
+      );
+    }
     return roleOverride;
   }
   const activeOverride = args.activeModel?.trim();
   if (activeOverride) {
+    if (activeOverride.startsWith("auto:")) {
+      return (
+        resolveTierAliasFromCatalog(activeOverride, args.catalogModels) ??
+        (args.catalogModels ? fallback : activeOverride)
+      );
+    }
     return activeOverride;
   }
-  const explicitDefault = args.defaultModel?.trim();
-  if (explicitDefault) {
-    return explicitDefault;
-  }
-  return PROVIDER_DEFAULT_MODELS[args.provider];
+  return fallback;
 }
 
 export function createInitialOfficeState(): OfficeStateSnapshot {

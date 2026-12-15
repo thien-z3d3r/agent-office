@@ -209,10 +209,11 @@ export class OfficeDog {
   }
 
   update(
-    dt: number,
+    rawDt: number,
     needyDeskPos: THREE.Vector3 | null,
     reducedMotion: boolean
   ): { active: boolean; shadowDirty: boolean } {
+    const dt = Number.isFinite(rawDt) ? Math.max(0, Math.min(rawDt, 0.1)) : 0;
     this.t += dt;
     if (this.bubble && this.bubble.visible) {
       this.bubbleTimer -= dt;

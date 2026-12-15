@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { resolveJcodeBinary } from "../../../config/load-config.ts";
 import { SCRUBBED_SECRET_ENV_KEYS } from "../../../domain/providers.ts";
+import { ensureSlimWorkerJcodeHome } from "./worker-home.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -23,21 +24,34 @@ const inFlightAuthProbes = new Map<
   string,
   Promise<Record<string, JcodeAuthEntry>>
 >();
+const generationByBinary = new Map<string, number>();
 
 export function buildScrubbedJcodeEnv(
-  baseEnv: NodeJS.ProcessEnv = process.env
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  options?: { forceSlimHome?: boolean }
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...baseEnv };
   for (const keyName of SCRUBBED_SECRET_ENV_KEYS) {
     delete env[keyName];
   }
   env["JCODE_RUN_MCP_WAIT_MS"] = "0";
+  const slimHome = ensureSlimWorkerJcodeHome(
+    undefined,
+    undefined,
+    options?.forceSlimHome ?? false
+  );
+  if (slimHome) {
+    env["JCODE_HOME"] = slimHome;
+  }
   return env;
 }
 
 export function clearJcodeAuthStatusCache(): void {
   authCache.clear();
   inFlightAuthProbes.clear();
+  for (const key of generationByBinary.keys()) {
+    generationByBinary.set(key, (generationByBinary.get(key) ?? 0) + 1);
+  }
 }
 
 export async function probeJcodeAuthStatus(
@@ -51,21 +65,26 @@ export async function probeJcodeAuthStatus(
     if (cached && cached.expiresAt > now) {
       return cached.value;
     }
+    const existing = inFlightAuthProbes.get(binary);
+    if (existing) {
+      return existing;
+    }
+  } else {
+    generationByBinary.set(binary, (generationByBinary.get(binary) ?? 0) + 1);
   }
 
-  const existing = inFlightAuthProbes.get(binary);
-  if (existing) {
-    return existing;
-  }
+  const startGen = generationByBinary.get(binary) ?? 0;
 
-  const probePromise = (async (): Promise<Record<string, JcodeAuthEntry>> => {
+  const runProbe = async (): Promise<Record<string, JcodeAuthEntry>> => {
     try {
       const { stdout } = await execFileAsync(
         binary,
         ["--quiet", "--no-update", "--no-selfdev", "auth", "status"],
         {
           timeout: 5000,
-          env: buildScrubbedJcodeEnv(process.env),
+          env: buildScrubbedJcodeEnv(process.env, {
+            forceSlimHome: options?.forceRefresh,
+          }),
         }
       );
       const out: Record<string, JcodeAuthEntry> = {};
@@ -82,21 +101,28 @@ export async function probeJcodeAuthStatus(
           };
         }
       }
-      const ttl =
-        Object.keys(out).length > 0 ? AUTH_CACHE_TTL_MS : AUTH_ERROR_TTL_MS;
-      authCache.set(binary, { expiresAt: Date.now() + ttl, value: out });
+      if ((generationByBinary.get(binary) ?? 0) === startGen) {
+        const ttl =
+          Object.keys(out).length > 0 ? AUTH_CACHE_TTL_MS : AUTH_ERROR_TTL_MS;
+        authCache.set(binary, { expiresAt: Date.now() + ttl, value: out });
+      }
       return out;
     } catch {
       const empty: Record<string, JcodeAuthEntry> = {};
-      authCache.set(binary, {
-        expiresAt: Date.now() + AUTH_ERROR_TTL_MS,
-        value: empty,
-      });
+      if ((generationByBinary.get(binary) ?? 0) === startGen) {
+        authCache.set(binary, {
+          expiresAt: Date.now() + AUTH_ERROR_TTL_MS,
+          value: empty,
+        });
+      }
       return empty;
     } finally {
-      inFlightAuthProbes.delete(binary);
+      if (inFlightAuthProbes.get(binary) === probePromise) {
+        inFlightAuthProbes.delete(binary);
+      }
     }
-  })();
+  };
+  const probePromise = runProbe();
 
   inFlightAuthProbes.set(binary, probePromise);
   return probePromise;

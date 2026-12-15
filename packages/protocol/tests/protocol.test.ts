@@ -393,7 +393,6 @@ test("officeReducer task.table.set protects active-ticket agents and terminal-ti
   assert.equal(afterDoneSync.agents.be.targetZone, "dev_pod_be");
   assert.equal(afterDoneSync.agents.be.subAgentId, "sub-claude-be-2");
 
-  // Submitting a queued third ticket T-3 must not hijack an agent actively working on T-2.
   const afterQueuedT3 = officeReducer(afterDoneSync, {
     id: "t3-upsert",
     ts: 1040,
@@ -515,7 +514,6 @@ test("officeReducer resets roleModels on cross-provider switch, preserves on sam
   assert.equal(state.activeModel, "claude-sonnet-4-5-20250929");
   assert.deepEqual(state.roleModels, { tl: "claude-opus-4-5-20251101" });
 
-  // Same-provider runtime change without roleModels preserves existing roleModels.
   state = officeReducer(state, {
     id: "ev-models-2",
     ts: 1010,
@@ -527,7 +525,6 @@ test("officeReducer resets roleModels on cross-provider switch, preserves on sam
   assert.equal(state.activeRuntime, "claude-agent-sdk");
   assert.deepEqual(state.roleModels, { tl: "claude-opus-4-5-20251101" });
 
-  // Cross-provider switch without roleModels clears stale overrides.
   state = officeReducer(state, {
     id: "ev-models-3",
     ts: 1020,
@@ -539,7 +536,6 @@ test("officeReducer resets roleModels on cross-provider switch, preserves on sam
   assert.equal(state.activeModel, null);
   assert.deepEqual(state.roleModels, {});
 
-  // Task table row model propagates to agent live state.
   state = officeReducer(state, {
     id: "ev-task-model",
     ts: 1030,
@@ -629,7 +625,6 @@ test("officeReducer tracks real cachedTok, accumulates spentUsd across turns, en
     },
   });
 
-  // Turn 1: no cachedTok reported -> cacheHitPct stays 0 (not fabricated 72%).
   state = officeReducer(state, {
     id: "u-1",
     ts: 1010,
@@ -648,7 +643,6 @@ test("officeReducer tracks real cachedTok, accumulates spentUsd across turns, en
   assert.equal(state.pipelines["T-FIN"]?.smartZoneOk, true);
   assert.equal(state.tickets["T-FIN"]?.spentUsd, 0.4);
 
-  // Turn 2: real cachedTok + pushes context above 40% (60k / 128k = 47%) and burn >= 80%.
   state = officeReducer(state, {
     id: "u-2",
     ts: 1020,
@@ -670,7 +664,6 @@ test("officeReducer tracks real cachedTok, accumulates spentUsd across turns, en
   assert.equal(state.pipelines["T-FIN"]?.smartZoneOk, false);
   assert.equal(state.tickets["T-FIN"]?.spentUsd, 0.85);
 
-  // Duplicate compound lessons are collapsed.
   state = officeReducer(state, {
     id: "l-1",
     ts: 1030,
@@ -691,3 +684,214 @@ test("officeReducer tracks real cachedTok, accumulates spentUsd across turns, en
 });
 
 
+
+test("resolveModelForRole resolves auto:<tier> aliases against catalogModels and OfficeConfigSchema rejects duplicate role IDs", async () => {
+  const { resolveModelForRole, OfficeConfigSchema } = await import("../src/index.ts");
+  const resolved = resolveModelForRole({
+    provider: "claude",
+    roleId: "be",
+    activeModel: "auto:coding",
+    catalogModels: [
+      {
+        id: "claude-haiku-4-5",
+        label: "Haiku",
+        tier: "fast",
+        capabilitySummary: "fast",
+        source: "live",
+        available: true,
+      },
+      {
+        id: "claude-sonnet-4-6",
+        label: "Sonnet",
+        tier: "coding",
+        capabilitySummary: "coding",
+        source: "live",
+        available: true,
+      },
+    ],
+  });
+  assert.equal(resolved, "claude-sonnet-4-6");
+
+  const dupRoles = [
+    "em",
+    "em",
+    "tl",
+    "fe",
+    "be",
+    "qa",
+    "reviewer",
+    "devops",
+  ].map((id) => ({
+    id,
+    title: id.toUpperCase(),
+    zone: "z",
+    tint: "#112233",
+    accessory: "mug",
+    tools: ["read"],
+    allowCommands: [],
+  }));
+  const cfgCheck = OfficeConfigSchema.safeParse({
+    version: 1,
+    office: {
+      name: "Test",
+      targetRepo: "./sandbox-repo",
+      worktreesDir: "./.worktrees",
+    },
+    limits: { concurrency: { total: 4 } },
+    roles: dupRoles,
+  });
+  assert.equal(cfgCheck.success, false);
+});
+
+test("officeReducer protects concurrent activeTool, cleans terminal approvals/agents, and guards task.row.updated", () => {
+  let state = createInitialOfficeState();
+  state = officeReducer(state, {
+    id: "tr-t1",
+    ts: 1000,
+    t: "ticket.upsert",
+    ticket: {
+      id: "T-OLD",
+      title: "Old finished ticket",
+      description: "Done",
+      size: "S",
+      stage: "Done",
+      assignee: "be",
+      authorRole: "be",
+      reviewRounds: 0,
+      qaBounces: 0,
+      spentUsd: 0,
+      comments: [],
+      createdAt: 1000,
+      updatedAt: 1000,
+    },
+  });
+  state = officeReducer(state, {
+    id: "tr-t2",
+    ts: 1010,
+    t: "ticket.upsert",
+    ticket: {
+      id: "T-ACT",
+      title: "Active ticket",
+      description: "Running",
+      size: "S",
+      stage: "InProgress",
+      assignee: "be",
+      authorRole: "be",
+      reviewRounds: 0,
+      qaBounces: 0,
+      spentUsd: 0,
+      comments: [],
+      createdAt: 1010,
+      updatedAt: 1010,
+    },
+  });
+  state = officeReducer(state, {
+    id: "tr-st1",
+    ts: 1015,
+    t: "agent.status",
+    agentId: "be",
+    runId: "r-act",
+    ticketId: "T-ACT",
+    status: "writing",
+    detail: "Coding",
+    targetZone: "dev_pod_be",
+  });
+  state = officeReducer(state, {
+    id: "tr-ts1",
+    ts: 1016,
+    t: "tool.start",
+    agentId: "be",
+    runId: "r-act",
+    ticketId: "T-ACT",
+    callId: "call-2",
+    tool: "read",
+    summary: "src/b.ts",
+  });
+  // Unmatched tool.end from an earlier parallel call must not clear active call-2.
+  state = officeReducer(state, {
+    id: "tr-te1",
+    ts: 1017,
+    t: "tool.end",
+    agentId: "be",
+    runId: "r-act",
+    ticketId: "T-ACT",
+    callId: "call-1",
+    ok: true,
+    preview: "done a.ts",
+  });
+  assert.equal(state.agents.be.activeTool?.callId, "call-2");
+
+  // task.row.updated for terminal T-OLD must not hijack busy agent on T-ACT.
+  state = officeReducer(state, {
+    id: "tr-row-old",
+    ts: 1018,
+    t: "task.row.updated",
+    row: {
+      id: "T-OLD:be",
+      ticketId: "T-OLD",
+      order: 1,
+      role: "be",
+      provider: "claude",
+      subAgentId: "sub-old",
+      title: "Old work",
+      artifactOrCmd: "old.ts",
+      status: "done",
+      outputPreview: "done",
+      updatedAt: 1018,
+    },
+  });
+  assert.equal(state.agents.be.currentTicketId, "T-ACT");
+
+  // Pending approval on T-ACT should be cleared if T-ACT escalates cleanly.
+  state = officeReducer(state, {
+    id: "tr-appr",
+    ts: 1020,
+    t: "approval.req",
+    reqId: "req-1",
+    agentId: "be",
+    runId: "r-act",
+    ticketId: "T-ACT",
+    kind: "command",
+    action: "npm test",
+    risk: "low",
+    reason: "check",
+  });
+  assert.ok(state.approvals["req-1"]);
+
+  state = officeReducer(state, {
+    id: "tr-esc",
+    ts: 1025,
+    t: "ticket.upsert",
+    ticket: {
+      id: "T-ACT",
+      title: "Active ticket",
+      description: "Esc",
+      size: "S",
+      stage: "Escalated",
+      assignee: "be",
+      authorRole: "be",
+      reviewRounds: 0,
+      qaBounces: 0,
+      spentUsd: 0,
+      comments: [],
+      createdAt: 1010,
+      updatedAt: 1025,
+    },
+  });
+  assert.equal(state.approvals["req-1"], undefined);
+  assert.equal(state.agents.be.status, "error");
+  assert.equal(state.agents.be.activeTool, null);
+  assert.equal(state.agents.be.targetZone, null);
+
+  state = officeReducer(state, {
+    id: "tr-idle",
+    ts: 1030,
+    t: "agent.status",
+    agentId: "be",
+    runId: "r-act",
+    status: "idle",
+    detail: "Ready",
+  });
+  assert.equal(state.agents.be.targetZone, null);
+  assert.equal(state.agents.be.activeTool, null);
+});

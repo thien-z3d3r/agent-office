@@ -4,6 +4,7 @@ import type http from "node:http";
 import path from "node:path";
 import { pipeline } from "node:stream";
 import zlib from "node:zlib";
+import { isContainedWithinRealRoot } from "../git/path-guard.ts";
 
 const MIME_BY_EXT: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -36,14 +37,14 @@ const COMPRESSIBLE_EXTS = new Set([
 
 const MIN_COMPRESS_BYTES = 1024;
 
-function resolveCacheControl(pathname: string, ext: string): string {
-  if (pathname.startsWith("/assets/")) {
+function resolveCacheControl(normalizedPathname: string, ext: string): string {
+  if (normalizedPathname.startsWith("/assets/")) {
     return "public, max-age=31536000, immutable";
   }
-  if (pathname.startsWith("/models/")) {
+  if (normalizedPathname.startsWith("/models/")) {
     return "public, max-age=86400";
   }
-  if (ext === ".html" || pathname === "/") {
+  if (ext === ".html" || normalizedPathname === "/") {
     return "no-cache";
   }
   return "no-cache";
@@ -84,9 +85,22 @@ export async function tryServeStaticFile(
     return false;
   }
 
+  let realStaticRoot: string;
+  let realTarget: string;
+  try {
+    realStaticRoot = await fsp.realpath(resolvedStaticDir);
+    realTarget = await fsp.realpath(resolved);
+  } catch {
+    return false;
+  }
+
+  if (!isContainedWithinRealRoot(realStaticRoot, realTarget)) {
+    return false;
+  }
+
   let stat: fs.Stats;
   try {
-    stat = await fsp.stat(resolved);
+    stat = await fsp.stat(realTarget);
   } catch {
     return false;
   }
@@ -94,9 +108,11 @@ export async function tryServeStaticFile(
     return false;
   }
 
-  const ext = path.extname(resolved).toLowerCase();
+  const relNormalized =
+    "/" + path.relative(realStaticRoot, realTarget).replace(/\\/g, "/");
+  const ext = path.extname(realTarget).toLowerCase();
   const mime = MIME_BY_EXT[ext] ?? "application/octet-stream";
-  const cacheControl = resolveCacheControl(decodedPath, ext);
+  const cacheControl = resolveCacheControl(relNormalized, ext);
   const etag = `W/"${stat.size}-${Math.trunc(stat.mtimeMs)}"`;
 
   const ifNoneMatch = req.headers["if-none-match"];
@@ -117,6 +133,7 @@ export async function tryServeStaticFile(
     res.writeHead(304, {
       etag,
       "cache-control": cacheControl,
+      "x-content-type-options": "nosniff",
       vary: "Accept-Encoding",
     });
     res.end();
@@ -131,6 +148,7 @@ export async function tryServeStaticFile(
   const headers: Record<string, string> = {
     "content-type": mime,
     "cache-control": cacheControl,
+    "x-content-type-options": "nosniff",
     etag,
     vary: "Accept-Encoding",
   };
@@ -140,12 +158,28 @@ export async function tryServeStaticFile(
     headers["content-length"] = String(stat.size);
   }
 
-  res.writeHead(200, headers);
   if (req.method === "HEAD") {
+    res.writeHead(200, headers);
     res.end();
     return true;
   }
-  const fileStream = fs.createReadStream(resolved);
+
+  const fileStream = fs.createReadStream(realTarget);
+  const opened = await new Promise<boolean>((resolve) => {
+    fileStream.once("open", () => resolve(true));
+    fileStream.once("error", () => resolve(false));
+  });
+  if (!opened) {
+    fileStream.destroy();
+    return false;
+  }
+
+  res.writeHead(200, headers);
+  const onPipelineDone = (err: NodeJS.ErrnoException | null) => {
+    if (err && !res.destroyed) {
+      res.destroy(err);
+    }
+  };
   if (encoding === "br") {
     pipeline(
       fileStream,
@@ -153,12 +187,12 @@ export async function tryServeStaticFile(
         params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
       }),
       res,
-      () => {}
+      onPipelineDone
     );
   } else if (encoding === "gzip") {
-    pipeline(fileStream, zlib.createGzip({ level: 6 }), res, () => {});
+    pipeline(fileStream, zlib.createGzip({ level: 6 }), res, onPipelineDone);
   } else {
-    pipeline(fileStream, res, () => {});
+    pipeline(fileStream, res, onPipelineDone);
   }
   return true;
 }

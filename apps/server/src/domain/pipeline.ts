@@ -190,6 +190,7 @@ export function buildInitialPipelineState(
 }
 
 export function inferQaVerdict(output: string): QaVerdict {
+  if (!output.trim()) return "MINOR_FAIL";
   const explicitMatches = Array.from(
     output.matchAll(/\b(CRITICAL_FAIL|MINOR_FAIL|PASS)\b/gi)
   );
@@ -199,28 +200,28 @@ export function inferQaVerdict(output: string): QaVerdict {
     if (last === "MINOR_FAIL") return "MINOR_FAIL";
     return "PASS";
   }
-  if (/\b(FAIL|FAILED|REGRESSION)\b/i.test(output)) {
-    return "MINOR_FAIL";
-  }
-  return "PASS";
+  return "MINOR_FAIL";
 }
 
 export function inferReviewVerdict(
   output: string
 ): "APPROVED" | "CHANGES_REQUESTED" {
+  if (!output.trim()) return "CHANGES_REQUESTED";
   const explicitMatches = Array.from(
     output.matchAll(
-      /\b(CHANGES_REQUESTED|REQUEST_CHANGES|NEEDS_CHANGES|BLOCKED|APPROVED|LGTM)\b/gi
+      /\b(NOT\s+APPROVED|REQUEST\s+CHANGES|CHANGES_REQUESTED|REQUEST_CHANGES|NEEDS_CHANGES|REJECTED|BLOCKED|APPROVED|LGTM)\b/gi
     )
   );
   if (explicitMatches.length > 0) {
-    const last = explicitMatches[explicitMatches.length - 1]![1]!.toUpperCase();
+    const last = explicitMatches[explicitMatches.length - 1]![1]!
+      .toUpperCase()
+      .replace(/\s+/g, "_");
     if (last === "APPROVED" || last === "LGTM") {
       return "APPROVED";
     }
     return "CHANGES_REQUESTED";
   }
-  return "APPROVED";
+  return "CHANGES_REQUESTED";
 }
 
 export function buildPipelineExecutiveSummary(args: {

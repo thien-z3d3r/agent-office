@@ -42,6 +42,12 @@ export class ScriptedRuntimeAdapter implements AgentRuntimePort {
     };
     await sleep(this.stepDelayMs);
 
+    const stageVerdictNote =
+      req.ticket.stage === "Review"
+        ? " Verdict: APPROVED"
+        : req.ticket.stage === "QA"
+          ? " Verdict: PASS"
+          : "";
     yield {
       id: uid(),
       ts: now(),
@@ -49,7 +55,7 @@ export class ScriptedRuntimeAdapter implements AgentRuntimePort {
       agentId: req.role.id,
       runId: req.runId,
       ticketId: req.ticket.id,
-      delta: `[${req.role.title}] Working on stage ${req.ticket.stage} for "${req.ticket.title}"...\n`,
+      delta: `[${req.role.title}] Working on stage ${req.ticket.stage} for "${req.ticket.title}"...${stageVerdictNote}\n`,
     };
     await sleep(this.stepDelayMs);
 

@@ -27,6 +27,7 @@ import {
   postSecretKey,
   postStandup,
   postTicket,
+  syncProviderModels as syncProviderModelsApi,
   type FixtureName,
   type JcodeAuthInfo,
   type ObsidianCanvasGraph,
@@ -98,6 +99,7 @@ export interface OfficeStoreState {
     providerId?: ProviderId,
     refresh?: boolean
   ) => Promise<void>;
+  syncProviderModels: (providerId?: ProviderId) => Promise<void>;
   saveSecretKey: (keyName: string, value: string) => Promise<void>;
   submitTicket: (input: SubmitTicketInput) => Promise<void>;
   resolveApproval: (reqId: string, approved: boolean) => Promise<void>;
@@ -365,6 +367,18 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => {
           set({ connected: true, lastError: null });
           void get().fetchSettings();
           void get().fetchPipelineStatus();
+          void get().fetchProviderModels();
+        },
+        onModelsUpdated: (catalog) => {
+          set((prev) => ({
+            modelCatalogByProvider: {
+              ...prev.modelCatalogByProvider,
+              [catalog.provider]: catalog,
+            },
+          }));
+        },
+        onAuthUpdated: (jcodeAuth) => {
+          set({ jcodeAuth });
         },
         onClose: () => {
           commitEvents();
@@ -505,6 +519,30 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => {
       }
     },
 
+    syncProviderModels: async (providerId) => {
+      const target = providerId ?? get().snapshot.activeProvider;
+      const reqSeq = ++modelCatalogRequestSeq;
+      set({ modelCatalogLoading: true, modelCatalogError: null });
+      try {
+        const catalog = await syncProviderModelsApi(target);
+        set((prev) => ({
+          ...(reqSeq === modelCatalogRequestSeq
+            ? { modelCatalogLoading: false, modelCatalogError: null }
+            : {}),
+          modelCatalogByProvider: {
+            ...prev.modelCatalogByProvider,
+            [target]: catalog,
+          },
+        }));
+      } catch (err) {
+        if (reqSeq !== modelCatalogRequestSeq) return;
+        set({
+          modelCatalogLoading: false,
+          modelCatalogError: toErrorMessage(err),
+        });
+      }
+    },
+
     saveSecretKey: async (keyName, value) => {
       try {
         await postSecretKey(keyName, value);
@@ -515,6 +553,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => {
           modelCatalogByProvider: {},
           lastError: null,
         });
+        void get().fetchProviderModels(get().snapshot.activeProvider, true);
       } catch (err) {
         set({ lastError: toErrorMessage(err) });
       }

@@ -23,6 +23,7 @@ import { SidePanel } from "./features/drawer/SidePanel.tsx";
 import { EventFeed } from "./features/activity/EventFeed.tsx";
 import { ApprovalDock } from "./features/approvals/ApprovalDock.tsx";
 import { PipelineDock } from "./features/pipeline/PipelineDock.tsx";
+import { ErrorBoundary } from "./shared/ui/ErrorBoundary.tsx";
 
 const DispatchTicketModal = lazy(() =>
   import("./features/dispatch/DispatchTicketModal.tsx").then((m) => ({
@@ -316,8 +317,9 @@ export const App: React.FC = () => {
 
   return (
     <Theme theme={themes[defaultThemeSlug]} mode={nightMode ? "dark" : "light"}>
-      <div
-        id="app"
+      <ErrorBoundary title="Agent Office UI error">
+        <div
+          id="app"
         className={reducedMotion ? "hud-root reduced-motion" : "hud-root"}
         data-theme={nightMode ? "night" : "day"}
         data-reduced-motion={reducedMotion ? "true" : "false"}
@@ -331,12 +333,17 @@ export const App: React.FC = () => {
           tabIndex={-1}
           aria-hidden={stageInert || undefined}
         >
-          <OfficeCanvas
-            nightMode={nightMode}
-            cameraPreset={cameraPreset}
-            onReady={handleSceneReady}
-            onSelectAgentModal={openAgentInspector}
-          />
+          <ErrorBoundary
+            title="3D workspace paused"
+            description="WebGL rendering interrupted cleanly. Reload the viewport to continue."
+          >
+            <OfficeCanvas
+              nightMode={nightMode}
+              cameraPreset={cameraPreset}
+              onReady={handleSceneReady}
+              onSelectAgentModal={openAgentInspector}
+            />
+          </ErrorBoundary>
 
           {cameraPreset === "telescope" && (
             <TelescopeOverlay onExit={handleExitTelescope} />
@@ -430,6 +437,7 @@ export const App: React.FC = () => {
           )}
         </Suspense>
       </div>
+      </ErrorBoundary>
     </Theme>
   );
 };

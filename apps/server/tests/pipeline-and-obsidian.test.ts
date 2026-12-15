@@ -376,3 +376,44 @@ test("ObsidianVaultPipelineAdapter allocates 4-digit sequence numbers past 999",
     fs.rmSync(tempVault, { recursive: true, force: true });
   }
 });
+
+test("inferReviewVerdict and inferQaVerdict fail closed on empty, ambiguous, or NOT APPROVED output", () => {
+  assert.equal(inferReviewVerdict(""), "CHANGES_REQUESTED");
+  assert.equal(inferReviewVerdict("Reviewed the files."), "CHANGES_REQUESTED");
+  assert.equal(inferReviewVerdict("NOT APPROVED"), "CHANGES_REQUESTED");
+  assert.equal(inferReviewVerdict("REQUEST CHANGES: missing tests"), "CHANGES_REQUESTED");
+  assert.equal(inferQaVerdict(""), "MINOR_FAIL");
+  assert.equal(inferQaVerdict("Checked endpoints."), "MINOR_FAIL");
+});
+
+test("ObsidianVaultPipelineAdapter sanitizes lesson newlines, matches exact runId, and handles BOM frontmatter", async () => {
+  const tempVault = makeTempVault();
+  try {
+    const adapter = new ObsidianVaultPipelineAdapter(tempVault);
+    await adapter.appendCompoundLesson({
+      category: "sec\n## Injected",
+      lesson: "Line1\r\n## Fake Heading",
+    });
+    const lessonsMd = fs.readFileSync(
+      path.join(tempVault, "Compound Lessons.md"),
+      "utf8"
+    );
+    assert.equal(lessonsMd.includes("\n## Fake Heading"), false);
+    assert.equal(lessonsMd.includes("\n## Injected"), false);
+
+    // Exact runId matching must not confuse RUN-2026-1215-001 with RUN-2026-1215-0010.
+    const r1 = path.join(tempVault, "Runs", "RUN-2026-1215-001 - First.md");
+    const r10 = path.join(tempVault, "Runs", "RUN-2026-1215-0010 - Tenth.md");
+    fs.writeFileSync(r10, "\uFEFF---\nrun_id: RUN-2026-1215-0010\nstatus: running\n---\nBody10\n", "utf8");
+    fs.writeFileSync(r1, "\uFEFF---\nrun_id: RUN-2026-1215-001\nstatus: running\n---\nBody1\n", "utf8");
+
+    const updated = await adapter.updateRunNote("RUN-2026-1215-001", { status: "completed" });
+    assert.equal(updated, true);
+    const r1Content = fs.readFileSync(r1, "utf8");
+    const r10Content = fs.readFileSync(r10, "utf8");
+    assert.ok(r1Content.includes("status: completed"));
+    assert.ok(r10Content.includes("status: running"));
+  } finally {
+    fs.rmSync(tempVault, { recursive: true, force: true });
+  }
+});

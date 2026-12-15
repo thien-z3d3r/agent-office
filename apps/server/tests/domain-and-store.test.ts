@@ -83,7 +83,6 @@ test("Command policy engine enforces 36 Deny, Ask, and Allow test cases", () => 
     expected: "allow" | "ask" | "deny";
     label: string;
   }> = [
-    // Hard Deny cases (21)
     { cmd: "", expected: "deny", label: "empty command" },
     { cmd: "   ", expected: "deny", label: "whitespace command" },
     { cmd: "sudo apt update", expected: "deny", label: "sudo" },
@@ -106,7 +105,6 @@ test("Command policy engine enforces 36 Deny, Ask, and Allow test cases", () => 
     { cmd: "env", expected: "deny", label: "env dump" },
     { cmd: "cat /var/log/syslog", expected: "deny", label: "absolute path outside worktree" },
 
-    // Ask cases (9)
     { cmd: "git status && pnpm test", expected: "ask", label: "compound &&" },
     { cmd: "git status; ls", expected: "ask", label: "compound ;" },
     { cmd: "git status || true", expected: "ask", label: "compound ||" },
@@ -117,7 +115,6 @@ test("Command policy engine enforces 36 Deny, Ask, and Allow test cases", () => 
     { cmd: "npm install lodash", expected: "ask", label: "unlisted package install" },
     { cmd: "git push origin agent/qa/T-1", expected: "ask", label: "non-force git push" },
 
-    // Allow cases (6)
     { cmd: "pnpm test", expected: "allow", label: "exact pnpm test" },
     { cmd: "pnpm -r test", expected: "allow", label: "exact pnpm -r test" },
     { cmd: "pnpm vitest run src/math.test.ts", expected: "allow", label: "glob pnpm vitest *" },
@@ -156,7 +153,6 @@ test("Ticket workflow state machine enforces S/M/L routing, review/QA loop caps,
     updatedAt: 1000,
   };
 
-  // Size S skips Spec, Design, and QA
   let sTicket = transitionTicket(baseTicket, {
     type: "TRIAGE_COMPLETE",
     size: "S",
@@ -269,6 +265,14 @@ test("Role tool curation and single-provider runtime validation work", () => {
   );
   assert.throws(
     () => validateRuntimeForProvider("kimi_code", "claude-agent-sdk"),
+    /not supported/
+  );
+  assert.throws(
+    () => validateRuntimeForProvider("claude", "claude-agent-sdk"),
+    /not supported/
+  );
+  assert.throws(
+    () => validateRuntimeForProvider("openai_oauth", "codex-sdk"),
     /not supported/
   );
 
@@ -617,4 +621,105 @@ test("Command policy blocks tilde escapes, attached redirects, /dev/null prefix 
     evaluateCommandPolicy("git diff HEAD~1", allow, worktree).decision,
     "allow"
   );
+});
+
+test("Command policy and worktree containment block Windows drives, UNC paths, backslash/quote/ANSI-C bypasses, and ~user escapes", () => {
+  assert.equal(
+    isPathInsideWorktree("C:\\repo\\wt", "src\\index.ts"),
+    true
+  );
+  assert.equal(
+    isPathInsideWorktree("C:\\repo\\wt", "C:\\repo\\wt\\src\\index.ts"),
+    true
+  );
+  assert.equal(
+    isPathInsideWorktree("C:\\repo\\wt", "D:\\secret.txt"),
+    false
+  );
+  assert.equal(
+    isPathInsideWorktree("C:\\repo\\wt", "C:\\Windows\\System32\\drivers\\etc\\hosts"),
+    false
+  );
+  assert.equal(
+    isPathInsideWorktree("C:\\repo\\wt", "\\\\evil-server\\share\\secret.txt"),
+    false
+  );
+  assert.equal(
+    isPathInsideWorktree("/repo/wt", "..\\..\\etc\\passwd"),
+    false
+  );
+
+  const worktree = "/workspace/agent-office/.worktrees/ticket-T-9";
+  const allow = ["git diff *", "git status"];
+
+  assert.equal(
+    evaluateCommandPolicy('git diff --no-index /dev/null ""/etc/hosts', allow, worktree).decision,
+    "deny"
+  );
+  assert.equal(
+    evaluateCommandPolicy("git diff $'\\x2fetc\\x2fhosts'", allow, worktree).decision,
+    "ask"
+  );
+  assert.equal(
+    evaluateCommandPolicy("git diff ~root/.ssh/id_rsa", allow, worktree).decision,
+    "deny"
+  );
+  assert.equal(
+    evaluateCommandPolicy("cat ..\\..\\secret.txt", allow, worktree).decision,
+    "deny"
+  );
+  assert.equal(
+    evaluateCommandPolicy("git diff {..,foo}", allow, worktree).decision,
+    "deny"
+  );
+  assert.equal(
+    evaluateCommandPolicy("s\\udo apt update", allow, worktree).decision,
+    "deny"
+  );
+  assert.equal(
+    evaluateCommandPolicy('"pr"intenv', allow, worktree).decision,
+    "deny"
+  );
+  assert.equal(
+    evaluateCommandPolicy("type C:\\Windows\\win.ini", allow, "C:\\repo\\wt").decision,
+    "deny"
+  );
+});
+
+test("SQLiteOfficeStore preserves event seq on duplicate IDs and returns newest N events on listAll(limit)", () => {
+  const store = new SQLiteOfficeStore(":memory:");
+  try {
+    for (let i = 1; i <= 5; i++) {
+      store.append({
+        id: `ev-${i}`,
+        ts: 1000 + i,
+        t: "agent.text",
+        agentId: "be",
+        runId: "r1",
+        delta: `msg-${i}`,
+      });
+    }
+    // Duplicate ID must not delete and re-append ev-1 at the tail.
+    store.append({
+      id: "ev-1",
+      ts: 9999,
+      t: "agent.text",
+      agentId: "be",
+      runId: "r1",
+      delta: "duplicate",
+    });
+
+    const all = store.listAll();
+    assert.equal(all.length, 5);
+    assert.equal(all[0]?.id, "ev-1");
+    assert.equal(all[4]?.id, "ev-5");
+
+    const newestTwo = store.listAll(2);
+    assert.deepEqual(
+      newestTwo.map((e) => e.id),
+      ["ev-4", "ev-5"]
+    );
+  } finally {
+    store.close();
+  }
 });

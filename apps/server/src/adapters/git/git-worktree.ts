@@ -2,10 +2,12 @@ import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import type { AgentRoleId } from "@agent-office/protocol";
 import { SCRUBBED_SECRET_ENV_KEYS } from "../../domain/providers.ts";
 import type { WorkspacePort, WorkspaceSummary } from "../../ports/index.ts";
+import { resolveSafeWorktreePath } from "./path-guard.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -76,6 +78,11 @@ async function formatUntrackedFileDiff(
     if (stat.isSymbolicLink()) {
       return `diff --git a/${relPath} b/${relPath}\nnew file mode 120000\n--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1 @@\n+[skipped symlink]`;
     }
+    try {
+      await resolveSafeWorktreePath(worktreePath, relPath);
+    } catch {
+      return `diff --git a/${relPath} b/${relPath}\nnew file mode 120000\n--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1 @@\n+[skipped escaped symlink]`;
+    }
     if (!stat.isFile() || stat.size > MAX_UNTRACKED_FILE_BYTES) {
       return `diff --git a/${relPath} b/${relPath}\nnew file mode 100644\n--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1 @@\n+[skipped: ${stat.size} bytes]`;
     }
@@ -102,6 +109,47 @@ async function formatUntrackedFileDiff(
   }
 }
 
+function killProcessTree(pid: number | undefined): void {
+  if (!pid) return;
+  if (process.platform === "win32") {
+    try {
+      const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      killer.unref();
+    } catch {
+      // Ignore taskkill errors if process already exited.
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Process already terminated.
+    }
+  }
+}
+
+function resolveShellInvocation(command: string): { file: string; args: string[] } {
+  if (process.platform !== "win32") {
+    return { file: "bash", args: ["-c", command] };
+  }
+  const gitBashCandidates = [
+    "C:\\Program Files\\Git\\bin\\bash.exe",
+    "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
+  ];
+  for (const candidate of gitBashCandidates) {
+    if (fs.existsSync(candidate)) {
+      return { file: candidate, args: ["-c", command] };
+    }
+  }
+  return { file: process.env["ComSpec"] || "cmd.exe", args: ["/d", "/s", "/c", command] };
+}
+
 export class GitWorktreeAdapter implements WorkspacePort {
   private readonly targetRepoPath: string;
   private readonly worktreesRootPath: string;
@@ -113,7 +161,9 @@ export class GitWorktreeAdapter implements WorkspacePort {
     string,
     Promise<{ worktreePath: string; branch: string }>
   >();
+  private mergeQueue: Promise<unknown> = Promise.resolve();
   private verifiedTopLevel = false;
+  private cachedDefaultBranch: string | null = null;
 
   constructor(targetRepoPath: string, worktreesRootPath: string) {
     this.targetRepoPath = path.resolve(targetRepoPath);
@@ -145,15 +195,59 @@ export class GitWorktreeAdapter implements WorkspacePort {
     this.verifiedTopLevel = true;
   }
 
+  private async resolveDefaultBranch(cwd: string = this.targetRepoPath): Promise<string> {
+    if (this.cachedDefaultBranch) return this.cachedDefaultBranch;
+    for (const candidate of ["main", "master"]) {
+      try {
+        await execFileAsync("git", ["rev-parse", "--verify", candidate], { cwd });
+        this.cachedDefaultBranch = candidate;
+        return candidate;
+      } catch {
+        // Try next candidate branch.
+      }
+    }
+    try {
+      const { stdout } = await execFileAsync(
+        "git",
+        ["symbolic-ref", "--short", "HEAD"],
+        { cwd }
+      );
+      const branch = stdout.trim();
+      if (branch) {
+        this.cachedDefaultBranch = branch;
+        return branch;
+      }
+    } catch {
+      // Fall back to HEAD when unborn or detached.
+    }
+    this.cachedDefaultBranch = "HEAD";
+    return "HEAD";
+  }
+
+  private async isValidWorktreeDir(worktreePath: string): Promise<boolean> {
+    if (!fs.existsSync(worktreePath)) return false;
+    try {
+      const { stdout } = await execFileAsync(
+        "git",
+        ["rev-parse", "--is-inside-work-tree"],
+        { cwd: worktreePath }
+      );
+      return stdout.trim() === "true";
+    } catch {
+      return false;
+    }
+  }
+
   async ensureWorktree(
     ticketId: string,
     _roleId: AgentRoleId
   ): Promise<{ worktreePath: string; branch: string }> {
     const safeTicket = ticketId.replace(/[^a-zA-Z0-9_-]/g, "_");
     const cached = this.readyWorktrees.get(safeTicket);
-    if (cached && fs.existsSync(cached.worktreePath)) {
+    if (cached && (await this.isValidWorktreeDir(cached.worktreePath))) {
       return cached;
     }
+    this.readyWorktrees.delete(safeTicket);
 
     const inFlight = this.inFlightWorktrees.get(safeTicket);
     if (inFlight) {
@@ -169,18 +263,26 @@ export class GitWorktreeAdapter implements WorkspacePort {
         `ticket-${safeTicket}`
       );
 
-      if (fs.existsSync(worktreePath)) {
+      if (await this.isValidWorktreeDir(worktreePath)) {
         const result = { worktreePath, branch };
         this.readyWorktrees.set(safeTicket, result);
         return result;
       }
 
+      if (fs.existsSync(worktreePath)) {
+        await fsp.rm(worktreePath, { recursive: true, force: true });
+        await execFileAsync("git", ["worktree", "prune"], {
+          cwd: this.targetRepoPath,
+        }).catch(() => undefined);
+      }
+
+      const baseBranch = await this.resolveDefaultBranch();
       try {
         await execFileAsync("git", ["rev-parse", "--verify", branch], {
           cwd: this.targetRepoPath,
         });
       } catch {
-        await execFileAsync("git", ["branch", branch, "main"], {
+        await execFileAsync("git", ["branch", branch, baseBranch], {
           cwd: this.targetRepoPath,
         });
       }
@@ -192,9 +294,13 @@ export class GitWorktreeAdapter implements WorkspacePort {
           { cwd: this.targetRepoPath }
         );
       } catch {
+        // Prune stale worktree locks from crashed runs and retry attached branch checkout.
+        await execFileAsync("git", ["worktree", "prune"], {
+          cwd: this.targetRepoPath,
+        }).catch(() => undefined);
         await execFileAsync(
           "git",
-          ["worktree", "add", "--force", "--detach", worktreePath, branch],
+          ["worktree", "add", "--force", worktreePath, branch],
           { cwd: this.targetRepoPath }
         );
       }
@@ -212,6 +318,28 @@ export class GitWorktreeAdapter implements WorkspacePort {
     }
   }
 
+  async removeWorktree(ticketId: string): Promise<void> {
+    const safeTicket = ticketId.replace(/[^a-zA-Z0-9_-]/g, "_");
+    const worktreePath = path.join(
+      this.worktreesRootPath,
+      `ticket-${safeTicket}`
+    );
+    this.readyWorktrees.delete(safeTicket);
+    if (!fs.existsSync(worktreePath)) return;
+    try {
+      await execFileAsync(
+        "git",
+        ["worktree", "remove", "--force", worktreePath],
+        { cwd: this.targetRepoPath }
+      );
+    } catch {
+      await fsp.rm(worktreePath, { recursive: true, force: true }).catch(() => undefined);
+      await execFileAsync("git", ["worktree", "prune"], {
+        cwd: this.targetRepoPath,
+      }).catch(() => undefined);
+    }
+  }
+
   async getWorkspaceSummary(
     worktreePath: string,
     hintText?: string
@@ -226,6 +354,9 @@ export class GitWorktreeAdapter implements WorkspacePort {
       };
     }
 
+    const baseBranch = await this.resolveDefaultBranch(worktreePath).catch(
+      () => "HEAD"
+    );
     const [files, statusShort, diffStat] = await Promise.all([
       execFileAsync("git", ["ls-files"], { cwd: worktreePath, timeout: 2500 })
         .then(({ stdout }) =>
@@ -248,7 +379,7 @@ export class GitWorktreeAdapter implements WorkspacePort {
             .slice(0, MAX_SUMMARY_STATUS_LINES)
         )
         .catch(() => [] as string[]),
-      execFileAsync("git", ["diff", "--stat", "main"], {
+      execFileAsync("git", ["diff", "--stat", baseBranch], {
         cwd: worktreePath,
         timeout: 2500,
       })
@@ -271,7 +402,7 @@ export class GitWorktreeAdapter implements WorkspacePort {
         }
       }
     } catch {
-      // Missing or malformed package.json
+      // Missing or malformed package.json.
     }
 
     const referencedFiles: Array<{ path: string; content: string }> = [];
@@ -281,15 +412,19 @@ export class GitWorktreeAdapter implements WorkspacePort {
         .slice(0, MAX_PRELOAD_FILES);
       const loaded = await Promise.all(
         candidates.map(async (rel) => {
-          const full = path.join(worktreePath, rel);
           try {
-            const stat = await fsp.stat(full);
-            if (!stat.isFile() || stat.size > MAX_PRELOAD_FILE_BYTES) {
+            const safeFull = await resolveSafeWorktreePath(worktreePath, rel);
+            const stat = await fsp.lstat(safeFull);
+            if (
+              stat.isSymbolicLink() ||
+              !stat.isFile() ||
+              stat.size > MAX_PRELOAD_FILE_BYTES
+            ) {
               return null;
             }
             return {
               path: rel,
-              content: await fsp.readFile(full, "utf8"),
+              content: await fsp.readFile(safeFull, "utf8"),
             };
           } catch {
             return null;
@@ -311,9 +446,12 @@ export class GitWorktreeAdapter implements WorkspacePort {
   ): Promise<string> {
     if (!fs.existsSync(worktreePath)) return "";
     try {
+      const baseBranch = await this.resolveDefaultBranch(worktreePath).catch(
+        () => "HEAD"
+      );
       // Read tracked diff and untracked files without mutating .git/index via `git add -N`.
       const [trackedRes, untrackedRes] = await Promise.all([
-        execFileAsync("git", ["diff", "main"], {
+        execFileAsync("git", ["diff", baseBranch], {
           cwd: worktreePath,
           maxBuffer: GIT_DIFF_MAX_BUFFER_BYTES,
         }).catch(() => ({ stdout: "" })),
@@ -349,12 +487,24 @@ export class GitWorktreeAdapter implements WorkspacePort {
     }
   }
 
-  async mergeBranchToMain(
+  mergeBranchToMain(
+    branch: string,
+    commitMessage: string
+  ): Promise<string> {
+    const task = this.mergeQueue.then(() =>
+      this.mergeBranchSerialized(branch, commitMessage)
+    );
+    this.mergeQueue = task.catch(() => undefined);
+    return task;
+  }
+
+  private async mergeBranchSerialized(
     branch: string,
     commitMessage: string
   ): Promise<string> {
     await this.verifyStandaloneTargetRepo();
-    await execFileAsync("git", ["checkout", "main"], {
+    const baseBranch = await this.resolveDefaultBranch();
+    await execFileAsync("git", ["checkout", baseBranch], {
       cwd: this.targetRepoPath,
     });
     const { stdout } = await execFileAsync(
@@ -368,39 +518,73 @@ export class GitWorktreeAdapter implements WorkspacePort {
   async runShellCommand(
     worktreePath: string,
     command: string,
-    timeoutMs: number = 15000
+    timeoutMs: number = 15000,
+    signal?: AbortSignal
   ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+    if (!worktreePath || !fs.existsSync(worktreePath)) {
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: `Refusing shell execution: worktree "${worktreePath}" does not exist`,
+      };
+    }
+    if (signal?.aborted) {
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: "[Command aborted]",
+      };
+    }
+
     return new Promise((resolve) => {
-      const child = spawn("bash", ["-c", command], {
-        cwd: fs.existsSync(worktreePath) ? worktreePath : this.targetRepoPath,
+      const shell = resolveShellInvocation(command);
+      const child = spawn(shell.file, shell.args, {
+        cwd: worktreePath,
         env: createScrubbedEnv(process.env),
+        detached: process.platform !== "win32",
       });
 
+      const outDec = new StringDecoder("utf8");
+      const errDec = new StringDecoder("utf8");
       let stdout = "";
       let stderr = "";
-      const timer = setTimeout(() => {
-        child.kill("SIGKILL");
-        stderr += "\n[Command timed out]";
-      }, timeoutMs);
-
-      child.stdout.on("data", (chunk: Buffer) => {
-        if (stdout.length < 32768) stdout += chunk.toString("utf8");
-      });
-      child.stderr.on("data", (chunk: Buffer) => {
-        if (stderr.length < 32768) stderr += chunk.toString("utf8");
-      });
-
       let settled = false;
+
       const finish = (exitCode: number) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        stdout += outDec.end();
+        stderr += errDec.end();
         resolve({
           exitCode,
           stdout: stdout.trim(),
           stderr: stderr.trim(),
         });
       };
+
+      const onAbort = () => {
+        stderr += "\n[Command aborted]";
+        killProcessTree(child.pid);
+        finish(1);
+      };
+
+      const timer = setTimeout(() => {
+        stderr += "\n[Command timed out]";
+        killProcessTree(child.pid);
+        finish(1);
+      }, typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 15000);
+      timer.unref?.();
+
+      signal?.addEventListener("abort", onAbort, { once: true });
+
+      child.stdout.on("data", (chunk: Buffer) => {
+        if (stdout.length < 32768) stdout += outDec.write(chunk);
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        if (stderr.length < 32768) stderr += errDec.write(chunk);
+      });
 
       child.on("error", (err) => {
         stderr += `\n${err.message}`;

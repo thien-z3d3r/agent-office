@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   AgentRoleIdSchema,
   AgentStatusSchema,
+  ModelIdValueSchema,
   ProviderIdSchema,
   RoleModelOverridesSchema,
   RuntimeKindSchema,
@@ -119,7 +120,7 @@ export const AgentEventSchema = z.discriminatedUnion("t", [
     t: z.literal("provider.changed"),
     provider: ProviderIdSchema,
     runtime: RuntimeKindSchema,
-    model: z.string().trim().min(1).nullable().optional(),
+    model: ModelIdValueSchema.nullable().optional(),
     roleModels: RoleModelOverridesSchema.optional(),
   }),
   z.object({

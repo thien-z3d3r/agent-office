@@ -23,8 +23,8 @@ test("Grid A* finds obstacle-free path around office desks and returns null when
   const grid = createOfficeNavGrid();
   const pathPoints = findGridPath(
     grid,
-    { x: -9.8, z: 4.5 },
-    { x: 5.5, z: -7.6 }
+    { x: 8.2, z: 0.0 },
+    { x: -11.6, z: -5.45 }
   );
   assert.ok(pathPoints && pathPoints.length > 5);
   for (const pt of pathPoints) {
@@ -36,13 +36,50 @@ test("Grid A* finds obstacle-free path around office desks and returns null when
     );
   }
 
-  // Destination inside meeting table footprint (0.0, 1.5) is blocked -> returns null
   const blockedGoal = findGridPath(
     grid,
-    { x: -9.8, z: 4.5 },
-    { x: 0.0, z: 1.5 }
+    { x: 8.2, z: 0.0 },
+    { x: 13.7, z: 10.5 }
   );
   assert.equal(blockedGoal, null);
+});
+
+test("createOfficeNavGrid covers 36x26 layout around actual desks and findGridPath re-scores open nodes on shorter paths", () => {
+  const grid = createOfficeNavGrid();
+  assert.equal(grid.cols, 36);
+  assert.equal(grid.rows, 26);
+  assert.equal(grid.originX, -18);
+  assert.equal(grid.originZ, -13);
+
+  // Meeting table at (13.7, 10.5) must be blocked; role seat behind EM desk at (-11.6, -5.45) must be walkable.
+  const seatCell = worldToCell(grid, { x: -11.6, z: -5.45 });
+  assert.equal(grid.blocked.has(`${seatCell.c},${seatCell.r}`), false);
+  const meetingTableGoal = findGridPath(
+    grid,
+    { x: -11.6, z: -5.45 },
+    { x: 13.7, z: 10.5 }
+  );
+  assert.equal(meetingTableGoal, null);
+
+  const toMeetingSeat = findGridPath(
+    grid,
+    { x: -11.6, z: -5.45 },
+    { x: 12.1, z: 9.2 }
+  );
+  assert.ok(toMeetingSeat && toMeetingSeat.length > 5);
+
+  // Verify A* open-list score updates when a shorter path reaches an already-queued cell.
+  const customGrid = {
+    cols: 5,
+    rows: 3,
+    cellSize: 1,
+    originX: 0,
+    originZ: 0,
+    blocked: new Set(["1,1", "2,1", "3,1"]),
+  };
+  const customPath = findGridPath(customGrid, { x: 0.5, z: 0.5 }, { x: 4.5, z: 2.5 });
+  assert.ok(customPath);
+  assert.equal(customPath.length, 6);
 });
 
 test("IntentQueue enforces 600ms minimum dwell and collapses backlogs larger than 3", () => {
@@ -76,18 +113,15 @@ test("IntentQueue enforces 600ms minimum dwell and collapses backlogs larger tha
   const first = q.enqueue(makeIntent("idle"), 1000);
   assert.equal(first.status, "idle");
 
-  // Rapid burst within 100ms (before 600ms dwell expires): push 5 intents
   q.enqueue(makeIntent("thinking"), 1100);
   q.enqueue(makeIntent("reading"), 1150);
   q.enqueue(makeIntent("writing"), 1200);
   q.enqueue(makeIntent("error"), 1250);
   const stillFirst = q.enqueue(makeIntent("done"), 1300);
 
-  // Dwell keeps current at "idle", while backlog > 3 collapsed to 1 ("done")
   assert.equal(stillFirst.status, "idle");
   assert.equal(q.getQueueLength(), 1);
 
-  // At t=1700 (>= 600ms dwell), advances directly to collapsed latest intent "done"
   const afterDwell = q.tick(1700);
   assert.equal(afterDwell.status, "done");
   assert.equal(afterDwell.arrivalClip, "Cheer");

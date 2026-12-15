@@ -1,5 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
-import type { AgentRoleId, ProviderId } from "@agent-office/protocol";
+import type {
+  AgentRoleId,
+  ModelCatalogEntry,
+  ProviderId,
+  ProviderModelCatalog,
+} from "@agent-office/protocol";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
@@ -18,6 +23,7 @@ import { Cpu, RefreshCw, RotateCcw } from "lucide-react";
 import { useOfficeStore } from "../../store/office-store.ts";
 import {
   countRoleModelOverrides,
+  MODEL_ALIAS_OPTIONS,
   PROVIDER_CATALOG,
   PROVIDER_META_BY_ID,
   resolveModelForRole,
@@ -29,6 +35,47 @@ function formatTokenHint(tokens?: number): string | null {
     return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M`;
   }
   return `${Math.round(tokens / 1000)}k`;
+}
+
+function getSyncBadgeProps(catalog?: ProviderModelCatalog): {
+  variant: "success" | "orange" | "neutral";
+  label: string;
+} {
+  const status = catalog?.syncStatus;
+  if (status === "auth_missing") return { variant: "orange", label: "Auth Missing" };
+  if (status === "auth_expired") return { variant: "orange", label: "Auth Expired" };
+  if (status === "cli_missing") return { variant: "orange", label: "CLI Missing" };
+  if (status === "rate_limited") return { variant: "orange", label: "Rate Limited" };
+  if (status === "network_error") return { variant: "orange", label: "Sync Error" };
+  if (catalog?.source === "live") {
+    return {
+      variant: catalog.stale ? "orange" : "success",
+      label: catalog.stale ? "Cached Live" : "Live Discovery",
+    };
+  }
+  return { variant: "neutral", label: "Curated" };
+}
+
+function resolveCatalogEntryDisplay(
+  entry: ModelCatalogEntry,
+  isActiveDefault: boolean
+): string[] {
+  const ctxHint = formatTokenHint(entry.contextWindow);
+  const outHint = formatTokenHint(entry.maxOutputTokens);
+  const parts = [entry.capabilitySummary];
+  if (ctxHint) {
+    parts.push(outHint ? `${ctxHint} ctx / ${outHint} out` : `${ctxHint} ctx`);
+  }
+  if (entry.pricing) {
+    parts.push(
+      `$${entry.pricing.inputPer1M}/$${entry.pricing.outputPer1M} per 1M`
+    );
+  }
+  parts.push(entry.tier);
+  if (isActiveDefault) {
+    parts.push("active");
+  }
+  return parts;
 }
 
 export interface ModelCatalogTabProps {
@@ -52,6 +99,7 @@ export const ModelCatalogTab: React.FC<ModelCatalogTabProps> = ({
   const modelCatalogLoading = useOfficeStore((s) => s.modelCatalogLoading);
   const modelCatalogError = useOfficeStore((s) => s.modelCatalogError);
   const fetchProviderModels = useOfficeStore((s) => s.fetchProviderModels);
+  const syncProviderModels = useOfficeStore((s) => s.syncProviderModels);
   const setActiveProvider = useOfficeStore((s) => s.setActiveProvider);
   const updateProviderModels = useOfficeStore((s) => s.updateProviderModels);
   const clearError = useOfficeStore((s) => s.clearError);
@@ -208,20 +256,15 @@ export const ModelCatalogTab: React.FC<ModelCatalogTabProps> = ({
           </StackItem>
 
           <HStack gap={2} vAlign="center">
-            <Badge
-              variant={catalog?.source === "live" ? "success" : "neutral"}
-              label={
-                catalog?.source === "live" ? "Live Discovery" : "Curated"
-              }
-            />
+            <Badge {...getSyncBadgeProps(catalog)} />
             <Button
               size="sm"
               variant="secondary"
               icon={<Icon icon={RefreshCw} />}
               isLoading={modelCatalogLoading}
               isDisabled={savingModels}
-              label={modelCatalogLoading ? "Refreshing..." : "Refresh Models"}
-              onClick={() => void fetchProviderModels(activeProvider, true)}
+              label={modelCatalogLoading ? "Syncing..." : "Sync Now"}
+              onClick={() => void syncProviderModels(activeProvider)}
             />
           </HStack>
         </HStack>
@@ -233,6 +276,41 @@ export const ModelCatalogTab: React.FC<ModelCatalogTabProps> = ({
             description={modelCatalogError}
           />
         )}
+
+        {!modelCatalogError && catalog?.syncError && (
+          <Banner
+            status="warning"
+            title="Live sync warning"
+            description={catalog.syncError}
+          />
+        )}
+
+        {catalog?.deprecatedPinnedModels &&
+          catalog.deprecatedPinnedModels.length > 0 && (
+            <VStack gap={2}>
+              <Banner
+                status="warning"
+                title="Pinned model unavailable in latest catalog"
+                description={`Check pinned IDs: ${catalog.deprecatedPinnedModels.join(", ")}. Switch to auto:balanced or reset overrides.`}
+              />
+              <HStack gap={2} wrap="wrap">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  isDisabled={savingModels}
+                  label="Switch Default to auto:balanced"
+                  onClick={() => void handleSelectDefaultModel("auto:balanced")}
+                />
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  isDisabled={savingModels}
+                  label="Reset Overrides"
+                  onClick={() => void handleResetAllRoles()}
+                />
+              </HStack>
+            </VStack>
+          )}
 
         {modelCatalogLoading && catalogModels.length === 0 ? (
           <Banner
@@ -261,17 +339,13 @@ export const ModelCatalogTab: React.FC<ModelCatalogTabProps> = ({
             <VStack gap={1.5}>
               {catalogModels.map((entry) => {
                 const isActiveDefault = entry.id === effectiveDefaultModel;
-                const ctxHint = formatTokenHint(entry.contextWindow);
-                const outHint = formatTokenHint(entry.maxOutputTokens);
-                const hintParts = [entry.capabilitySummary];
-                if (ctxHint) {
-                  hintParts.push(
-                    outHint
-                      ? `${ctxHint} ctx / ${outHint} out`
-                      : `${ctxHint} ctx`
-                  );
-                }
-                hintParts.push(entry.tier);
+                const isUnavailable =
+                  !entry.available || entry.lifecycle === "unavailable";
+                const isDeprecated = entry.lifecycle === "deprecated";
+                const hintParts = resolveCatalogEntryDisplay(
+                  entry,
+                  isActiveDefault
+                );
 
                 return (
                   <button
@@ -279,6 +353,7 @@ export const ModelCatalogTab: React.FC<ModelCatalogTabProps> = ({
                     type="button"
                     className="model-option-btn"
                     aria-pressed={isActiveDefault}
+                    data-unavailable={isUnavailable ? "true" : undefined}
                     disabled={savingModels}
                     onClick={() => void handleSelectDefaultModel(entry.id)}
                   >
@@ -292,7 +367,13 @@ export const ModelCatalogTab: React.FC<ModelCatalogTabProps> = ({
                         {isActiveDefault && (
                           <Badge variant="success" label="Active" />
                         )}
-                        {entry.isDefault && !isActiveDefault && (
+                        {isDeprecated && (
+                          <Badge variant="orange" label="Deprecated" />
+                        )}
+                        {isUnavailable && (
+                          <Badge variant="neutral" label="Unavailable" />
+                        )}
+                        {entry.isDefault && !isActiveDefault && !isUnavailable && (
                           <Text type="supporting">Recommended</Text>
                         )}
                       </HStack>
@@ -361,10 +442,13 @@ export const ModelCatalogTab: React.FC<ModelCatalogTabProps> = ({
                 activeModel,
                 roleModels,
                 catalogDefault: catalogDefaultModel,
+                catalogModels,
               });
               const isCustomOpen = Boolean(customRoleInputOpen[role.id]);
-              const inCatalog = Boolean(
-                override && catalogModels.some((m) => m.id === override)
+              const inCatalogOrAlias = Boolean(
+                override &&
+                  (catalogModels.some((m) => m.id === override) ||
+                    MODEL_ALIAS_OPTIONS.some((a) => a.value === override))
               );
               const selectValue = isCustomOpen
                 ? "__custom__"
@@ -375,12 +459,17 @@ export const ModelCatalogTab: React.FC<ModelCatalogTabProps> = ({
                   value: "__default__",
                   label: `Provider default (${effectiveDefaultModel})`,
                 },
+                ...MODEL_ALIAS_OPTIONS.map((a) => ({
+                  value: a.value,
+                  label: a.label,
+                  description: a.description,
+                })),
                 ...catalogModels.map((m) => ({
                   value: m.id,
-                  label: m.label,
+                  label: m.available ? m.label : `${m.label} (Unavailable)`,
                   description: m.id,
                 })),
-                ...(override && !inCatalog
+                ...(override && !inCatalogOrAlias
                   ? [{ value: override, label: `Custom: ${override}` }]
                   : []),
                 { value: "__custom__", label: "Custom model ID..." },

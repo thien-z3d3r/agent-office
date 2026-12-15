@@ -1,5 +1,12 @@
 import type { AgentEvent, AgentRoleId, Ticket } from "@agent-office/protocol";
 
+export interface InterruptedStageRun {
+  runId: string;
+  ticketId: string;
+  roleId: string;
+  stage: string;
+}
+
 export interface EventStorePort {
   append(event: AgentEvent): void;
   appendBatch?(events: readonly AgentEvent[]): void;
@@ -17,6 +24,7 @@ export interface EventStorePort {
     endedAt?: number;
   }): void;
   markInterruptedRunsOnStartup(): number;
+  listInterruptedRuns?(): InterruptedStageRun[];
 }
 
 export interface SecretStorePort {

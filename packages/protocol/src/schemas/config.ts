@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   AgentRoleIdSchema,
+  ModelIdValueSchema,
   ProviderIdSchema,
   RoleModelOverridesSchema,
   RuntimeKindSchema,
@@ -44,7 +45,7 @@ export const OfficeConfigSchema = z.object({
   version: z.literal(1),
   activeProvider: ProviderIdSchema.default("antigravity"),
   activeRuntime: RuntimeKindSchema.optional(),
-  activeModel: z.string().trim().min(1).nullable().optional(),
+  activeModel: ModelIdValueSchema.nullable().optional(),
   roleModels: RoleModelOverridesSchema.optional(),
   office: z.object({
     name: z.string().min(1),
@@ -61,6 +62,12 @@ export const OfficeConfigSchema = z.object({
     .optional(),
   providers: z.record(ProviderIdSchema, ProviderConfigSchema).default({}),
   limits: OfficeLimitsSchema,
-  roles: z.array(RoleConfigSchema).length(8),
+  roles: z
+    .array(RoleConfigSchema)
+    .length(8)
+    .refine(
+      (roles) => new Set(roles.map((r) => r.id)).size === roles.length,
+      "roles must contain 8 unique AgentRoleId entries"
+    ),
 });
 export type OfficeConfig = z.infer<typeof OfficeConfigSchema>;

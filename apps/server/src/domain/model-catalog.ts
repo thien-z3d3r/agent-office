@@ -345,13 +345,24 @@ function inferTierFromId(lowerId: string): ModelTier {
   return "balanced";
 }
 
+export interface DiscoveredModelInput {
+  id: string;
+  label?: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  capabilities?: ModelCatalogEntry["capabilities"];
+  pricing?: ModelCatalogEntry["pricing"];
+  createdAt?: string;
+}
+
 export function inferLiveModelMetadata(
   provider: ProviderId,
-  modelId: string
+  modelId: string,
+  extra?: Partial<ModelCatalogEntry>
 ): ModelCatalogEntry {
   const trimmed = modelId.trim();
   const lower = trimmed.toLowerCase();
-  const tier = inferTierFromId(lower);
+  const tier = extra?.tier ?? inferTierFromId(lower);
   const summaryByTier: Record<ModelTier, string> = {
     flagship: "Live-discovered flagship model from provider catalog",
     reasoning: "Live-discovered reasoning model from provider catalog",
@@ -362,33 +373,160 @@ export function inferLiveModelMetadata(
   };
   return {
     id: trimmed,
-    label: trimmed,
+    label: extra?.label ?? trimmed,
     tier,
-    capabilitySummary: summaryByTier[tier],
+    capabilitySummary: extra?.capabilitySummary ?? summaryByTier[tier],
+    contextWindow: extra?.contextWindow,
+    maxOutputTokens: extra?.maxOutputTokens,
+    capabilities: extra?.capabilities,
+    pricing: extra?.pricing,
+    createdAt: extra?.createdAt,
     isDefault: trimmed === PROVIDER_METADATA[provider].defaultModel,
     source: "live",
     available: true,
+    lifecycle: "live",
   };
 }
 
 export function mergeCuratedAndDiscoveredModels(
   provider: ProviderId,
-  discoveredIds: readonly string[]
+  discovered: readonly (string | DiscoveredModelInput)[],
+  metadataLookup?: (id: string) => Partial<ModelCatalogEntry> | undefined
 ): ModelCatalogEntry[] {
-  const merged = getCuratedModelsForProvider(provider);
-  const seen = new Set(merged.map((m) => m.id));
+  const curated = getCuratedModelsForProvider(provider);
+  const curatedById = new Map(curated.map((entry) => [entry.id, entry]));
 
-  for (const rawId of discoveredIds) {
+  const liveEntries: ModelCatalogEntry[] = [];
+  const seen = new Set<string>();
+
+  for (const rawItem of discovered) {
+    const rawId = typeof rawItem === "string" ? rawItem : rawItem?.id;
     if (typeof rawId !== "string") continue;
     const id = rawId.trim();
     if (!id || id === "default" || seen.has(id)) continue;
     const parsed = ModelIdValueSchema.safeParse(id);
     if (!parsed.success) continue;
     seen.add(parsed.data);
-    merged.push(inferLiveModelMetadata(provider, parsed.data));
+
+    const extMeta = metadataLookup?.(parsed.data);
+    const inputMeta = typeof rawItem === "string" ? undefined : rawItem;
+    const curatedMatch = curatedById.get(parsed.data);
+
+    if (curatedMatch) {
+      liveEntries.push({
+        ...curatedMatch,
+        ...extMeta,
+        label: inputMeta?.label ?? curatedMatch.label ?? extMeta?.label,
+        contextWindow:
+          inputMeta?.contextWindow ??
+          extMeta?.contextWindow ??
+          curatedMatch.contextWindow,
+        maxOutputTokens:
+          inputMeta?.maxOutputTokens ??
+          extMeta?.maxOutputTokens ??
+          curatedMatch.maxOutputTokens,
+        capabilities:
+          inputMeta?.capabilities ??
+          extMeta?.capabilities ??
+          curatedMatch.capabilities,
+        pricing: inputMeta?.pricing ?? extMeta?.pricing ?? curatedMatch.pricing,
+        createdAt:
+          inputMeta?.createdAt ?? extMeta?.createdAt ?? curatedMatch.createdAt,
+        id: curatedMatch.id,
+        source: "curated",
+        available: true,
+        lifecycle: "live",
+      });
+    } else {
+      liveEntries.push(
+        inferLiveModelMetadata(provider, parsed.data, {
+          ...extMeta,
+          label: inputMeta?.label ?? extMeta?.label,
+          contextWindow: inputMeta?.contextWindow ?? extMeta?.contextWindow,
+          maxOutputTokens:
+            inputMeta?.maxOutputTokens ?? extMeta?.maxOutputTokens,
+          capabilities: inputMeta?.capabilities ?? extMeta?.capabilities,
+          pricing: inputMeta?.pricing ?? extMeta?.pricing,
+          createdAt: inputMeta?.createdAt ?? extMeta?.createdAt,
+        })
+      );
+    }
   }
 
-  return merged;
+  if (liveEntries.length === 0) {
+    return curated.map((entry) => ({
+      ...entry,
+      ...metadataLookup?.(entry.id),
+      id: entry.id,
+      source: "curated",
+      available: true,
+    }));
+  }
+
+  for (const curatedEntry of curated) {
+    if (seen.has(curatedEntry.id)) continue;
+    liveEntries.push({
+      ...curatedEntry,
+      ...metadataLookup?.(curatedEntry.id),
+      id: curatedEntry.id,
+      source: "curated",
+      available: false,
+      lifecycle: "unavailable",
+    });
+  }
+
+  return liveEntries;
+}
+
+export function resolveTierAlias(
+  modelSpec: string,
+  catalogModels: readonly ModelCatalogEntry[],
+  fallbackModel: string
+): string {
+  if (!modelSpec.startsWith("auto:")) {
+    return modelSpec;
+  }
+  const tier = modelSpec.slice(5) as ModelTier;
+  const availableModels = catalogModels.filter((m) => m.available !== false);
+  const tierMatch = availableModels.find((m) => m.tier === tier);
+  if (tierMatch) return tierMatch.id;
+  const defaultMatch = availableModels.find((m) => m.isDefault);
+  return defaultMatch?.id ?? availableModels[0]?.id ?? fallbackModel;
+}
+
+export function detectPinnedModelDrift(
+  catalogModels: readonly ModelCatalogEntry[],
+  activeModel: string | null | undefined,
+  roleModels: Partial<Record<string, string | null | undefined>> = {}
+): string[] {
+  const hasLiveCatalog = catalogModels.some((m) => m.lifecycle === "live");
+  const entryById = new Map(catalogModels.map((m) => [m.id, m]));
+  const drifted: string[] = [];
+  const seen = new Set<string>();
+
+  const candidates = [activeModel, ...Object.values(roleModels)];
+  for (const raw of candidates) {
+    if (typeof raw !== "string") continue;
+    const pinned = raw.trim();
+    if (!pinned || pinned === "default" || pinned.startsWith("auto:")) {
+      continue;
+    }
+    if (seen.has(pinned)) continue;
+    const match = entryById.get(pinned);
+    if (match) {
+      if (match.available === false) {
+        seen.add(pinned);
+        drifted.push(pinned);
+      }
+      continue;
+    }
+    if (hasLiveCatalog) {
+      seen.add(pinned);
+      drifted.push(pinned);
+    }
+  }
+
+  return drifted;
 }
 
 export function validateModelString(

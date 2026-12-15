@@ -89,3 +89,301 @@ test("createModelDiscoveryAdapter caches live results, deduplicates concurrent c
 
   store.close();
 });
+
+test("Model discovery supports pagination, custom baseUrl, Gemini x-goog-api-key + limits, OpenAI sorting/filtering, and structured syncStatus", async () => {
+  const store = new SQLiteOfficeStore(":memory:");
+  store.setSecret("ANTHROPIC_API_KEY", "sk-ant-paginated");
+  store.setSecret("GEMINI_API_KEY", "AIza-gemini-key");
+  store.setSecret("OPENAI_API_KEY", "sk-openai-key");
+  store.setSecret("KIMI_API_KEY", "sk-kimi-key");
+
+  const requestedUrls: string[] = [];
+  const discovery = createModelDiscoveryAdapter(
+    store,
+    {
+      claude: {
+        authMode: "api-key",
+        baseUrl: "https://proxy.anthropic.example/v1",
+        jcodeProvider: "anthropic-api",
+      },
+      gemini: {
+        authMode: "api-key",
+        baseUrl: "https://proxy.gemini.example/v1beta",
+        jcodeProvider: "gemini-api",
+      },
+      openai_api: {
+        authMode: "api-key",
+        baseUrl: "https://proxy.openai.example/v1",
+        jcodeProvider: "openai-api",
+      },
+      kimi_code: {
+        authMode: "api-key",
+        baseUrl: "https://api.kimi.com/coding/v1",
+        jcodeProvider: "kimi",
+      },
+    },
+    {
+      execFileFn: async () => {
+        const err = Object.assign(new Error("spawn jcode ENOENT"), {
+          code: "ENOENT",
+        });
+        throw err;
+      },
+      fetchFn: async (url, init) => {
+        requestedUrls.push(url);
+        const headers = new Headers(init?.headers);
+        if (url.startsWith("https://proxy.anthropic.example/v1/models")) {
+          if (!url.includes("after_id=")) {
+            return new Response(
+              JSON.stringify({
+                data: [{ id: "claude-sonnet-4-5-20250929", display_name: "Claude Sonnet 4.5" }],
+                has_more: true,
+                last_id: "claude-sonnet-4-5-20250929",
+              }),
+              { status: 200 }
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              data: [{ id: "claude-haiku-4-5-20251001", display_name: "Claude Haiku 4.5" }],
+              has_more: false,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.startsWith("https://proxy.gemini.example/v1beta/models")) {
+          assert.equal(url.includes("key="), false);
+          assert.equal(headers.get("x-goog-api-key"), "AIza-gemini-key");
+          if (!url.includes("pageToken=")) {
+            return new Response(
+              JSON.stringify({
+                models: [
+                  {
+                    name: "models/gemini-2.5-pro",
+                    displayName: "Gemini 2.5 Pro",
+                    inputTokenLimit: 1048576,
+                    outputTokenLimit: 65536,
+                    supportedGenerationMethods: ["generateContent"],
+                  },
+                ],
+                nextPageToken: "page-2",
+              }),
+              { status: 200 }
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              models: [
+                {
+                  name: "models/gemini-3-pro-preview",
+                  displayName: "Gemini 3 Pro Preview",
+                  inputTokenLimit: 2000000,
+                  outputTokenLimit: 65536,
+                  supportedGenerationMethods: ["generateContent"],
+                },
+                {
+                  name: "models/embedding-001",
+                  supportedGenerationMethods: ["embedContent"],
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.startsWith("https://proxy.openai.example/v1/models")) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                { id: "gpt-4o", created: 1715000000 },
+                { id: "whisper-1", created: 1720000000 },
+                { id: "gpt-5.2", created: 1760000000 },
+                { id: "text-embedding-3-large", created: 1750000000 },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        if (url === "https://api.kimi.com/coding/v1/models") {
+          return new Response(
+            JSON.stringify({ data: [{ id: "kimi-for-coding" }] }),
+            { status: 200 }
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    }
+  );
+
+  try {
+    const claude = await discovery.discoverModels("claude");
+    assert.equal(claude.source, "live");
+    assert.deepEqual(claude.discoveredIds, [
+      "claude-sonnet-4-5-20250929",
+      "claude-haiku-4-5-20251001",
+    ]);
+
+    const gemini = await discovery.discoverModels("gemini");
+    assert.equal(gemini.source, "live");
+    assert.deepEqual(gemini.discoveredIds, [
+      "gemini-2.5-pro",
+      "gemini-3-pro-preview",
+    ]);
+    assert.equal(
+      gemini.discoveredModels?.[1]?.contextWindow,
+      2000000
+    );
+
+    const openai = await discovery.discoverModels("openai_api");
+    assert.equal(openai.source, "live");
+    assert.deepEqual(openai.discoveredIds, ["gpt-5.2", "gpt-4o"]);
+
+    const kimi = await discovery.discoverModels("kimi_code");
+    assert.equal(kimi.source, "live");
+    assert.deepEqual(kimi.discoveredIds, ["kimi-for-coding"]);
+
+    const agMissingCli = await discovery.discoverModels("antigravity");
+    assert.equal(agMissingCli.source, "curated");
+    assert.equal(agMissingCli.syncStatus, "cli_missing");
+    assert.ok(requestedUrls.some((u) => u.includes("proxy.anthropic.example")));
+  } finally {
+    store.close();
+  }
+});
+
+test("ModelMetadataRegistry, live-truth merge, auto:<tier> aliases, drift detection, and ModelSyncService real-time sync", async () => {
+  const { createModelMetadataRegistry } = await import(
+    "../src/adapters/runtimes/model-metadata-registry.ts"
+  );
+  const { ModelSyncService } = await import(
+    "../src/application/model-sync-service.ts"
+  );
+  const {
+    detectPinnedModelDrift,
+    mergeCuratedAndDiscoveredModels,
+    resolveTierAlias,
+  } = await import("../src/domain/model-catalog.ts");
+  const { createInitialOfficeState } = await import("@agent-office/protocol");
+
+  const store = new SQLiteOfficeStore(":memory:");
+  let metaFetches = 0;
+  const registry = createModelMetadataRegistry(store, {
+    remoteUrl: "https://models.dev/api.json",
+    fetchFn: async (_url, init) => {
+      metaFetches++;
+      const headers = new Headers(init?.headers);
+      if (headers.get("if-none-match") === '"v1"') {
+        return new Response(null, { status: 304 });
+      }
+      return new Response(
+        JSON.stringify({
+          anthropic: {
+            models: {
+              "claude-sonnet-4-6": {
+                name: "Claude Sonnet 4.6",
+                limit: { context: 200000, output: 64000 },
+                cost: { input: 3, output: 15, cache_read: 0.3 },
+                tool_call: true,
+                reasoning: true,
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { etag: '"v1"' } }
+      );
+    },
+  });
+
+  await registry.refresh(true);
+  assert.equal(metaFetches, 1);
+  const meta = registry.lookup("claude", "claude-sonnet-4-6-20260101");
+  assert.equal(meta?.contextWindow, 200000);
+  assert.equal(meta?.maxOutputTokens, 64000);
+  assert.equal(meta?.pricing?.inputPer1M, 3);
+
+  const merged = mergeCuratedAndDiscoveredModels(
+    "claude",
+    [{ id: "claude-sonnet-4-6-20260101" }],
+    (id) => registry.lookup("claude", id)
+  );
+  // Live models appear first; unconfirmed curated entries are marked unavailable.
+  assert.equal(merged[0]?.id, "claude-sonnet-4-6-20260101");
+  assert.equal(merged[0]?.available, true);
+  assert.equal(merged[0]?.lifecycle, "live");
+  const unconfirmed = merged.find((m) => m.id === "claude-opus-4-1-20250805");
+  assert.equal(unconfirmed?.available, false);
+  assert.equal(unconfirmed?.lifecycle, "unavailable");
+
+  assert.equal(
+    resolveTierAlias("auto:reasoning", merged, "claude-sonnet-4-5-20250929"),
+    "claude-sonnet-4-6-20260101"
+  );
+  const drift = detectPinnedModelDrift(merged, "claude-opus-4-1-20250805", {
+    be: "claude-sonnet-4-6-20260101",
+  });
+  assert.deepEqual(drift, ["claude-opus-4-1-20250805"]);
+
+  let authChangeCallback: (() => void) | null = null;
+  const pushedCatalogs: string[] = [];
+  const pushedAuths: number[] = [];
+  let claudeHasKey = false;
+  const syncService = new ModelSyncService({
+    modelDiscovery: {
+      discoverModels: async (provider) => {
+        if (provider === "claude" && claudeHasKey) {
+          return {
+            source: "live",
+            syncStatus: "ok",
+            discoveredIds: ["claude-sonnet-4-6-20260101"],
+            discoveredModels: [{ id: "claude-sonnet-4-6-20260101" }],
+            discoveredAt: new Date().toISOString(),
+          };
+        }
+        return {
+          source: "curated",
+          syncStatus: provider === "claude" ? "auth_missing" : "ok",
+          discoveredIds: [],
+          discoveredAt: new Date().toISOString(),
+        };
+      },
+      clearCache: () => {},
+    },
+    metadataRegistry: registry,
+    catalogCache: {
+      get: (p) => store.getModelCatalogCache(p),
+      save: (e) => store.saveModelCatalogCache(e),
+      list: () => store.listModelCatalogCache(),
+    },
+    secrets: {
+      setSecret: (k, v) => store.setSecret(k, v),
+      getSecret: (k) => store.getSecret(k),
+      listConfiguredKeys: () => store.listConfiguredKeys(),
+    },
+    authProbe: async () => ({}),
+    authWatcher: {
+      start: (onChange) => {
+        authChangeCallback = onChange;
+        return () => {};
+      },
+    },
+    getSnapshot: () => ({
+      ...createInitialOfficeState(),
+      activeProvider: "claude",
+    }),
+    getActiveClientCount: () => 1,
+    onCatalogUpdated: (cat) => pushedCatalogs.push(`${cat.provider}:${cat.source}`),
+    onAuthUpdated: () => pushedAuths.push(Date.now()),
+  });
+
+  claudeHasKey = true;
+  store.setSecret("ANTHROPIC_API_KEY", "sk-ant-new");
+  await syncService.onSecretUpdated("ANTHROPIC_API_KEY");
+  assert.ok(pushedCatalogs.includes("claude:live"));
+  assert.ok(pushedAuths.length >= 1);
+  assert.ok(store.getModelCatalogCache("claude"));
+
+  assert.ok(authChangeCallback);
+  (authChangeCallback as () => void)();
+  await new Promise((r) => setTimeout(r, 30));
+  syncService.dispose();
+  store.close();
+});

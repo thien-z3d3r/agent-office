@@ -1,13 +1,20 @@
 import http from "node:http";
 import path from "node:path";
+import { ModelSyncService } from "../../application/model-sync-service.ts";
 import type { OfficeOrchestrator } from "../../application/orchestrator.ts";
+import { resolveJcodeBinary } from "../../config/load-config.ts";
 import type {
+  ModelCatalogCachePort,
   ModelDiscoveryPort,
+  ModelMetadataPort,
+  OAuthWatcherPort,
   SecretStorePort,
 } from "../../ports/index.ts";
+import { probeJcodeAuthStatus } from "../runtimes/jcode/index.ts";
 import { createModelDiscoveryAdapter } from "../runtimes/model-discovery.ts";
 import {
   HttpError,
+  isHostHeaderValid,
   isLoopbackHostname,
   parseAllowedOrigins,
   readJsonBody,
@@ -20,13 +27,14 @@ import { handleProviderRoutes } from "./routes/providers.ts";
 import { handleSystemRoutes } from "./routes/system.ts";
 import { handleTicketRoutes } from "./routes/tickets.ts";
 import { tryServeStaticFile } from "./static-files.ts";
-import { attachWebSocketHub } from "./ws-hub.ts";
+import { attachWebSocketHub, type WebSocketHubHandle } from "./ws-hub.ts";
 
 export { HttpError, readJsonBody };
 
 export interface OfficeServerHandle {
   server: http.Server;
   port: number;
+  modelSync: ModelSyncService;
   close: () => Promise<void>;
 }
 
@@ -40,11 +48,40 @@ export async function startOfficeHttpServer(args: {
   accessToken?: string;
   allowedOrigins?: readonly string[];
   modelDiscovery?: ModelDiscoveryPort;
+  metadataRegistry?: ModelMetadataPort;
+  catalogCache?: ModelCatalogCachePort;
+  authWatcher?: OAuthWatcherPort;
+  modelSync?: ModelSyncService;
+  enableInitialModelSync?: boolean;
 }): Promise<OfficeServerHandle> {
   const { orchestrator, secrets, fixturesDir, staticDir } = args;
   const modelDiscovery =
     args.modelDiscovery ??
     createModelDiscoveryAdapter(secrets, orchestrator.getConfig().providers);
+  let wsHub: WebSocketHubHandle | null = null;
+  const configuredJcodeBin =
+    orchestrator.getConfig().providers.antigravity?.binary ??
+    orchestrator.getConfig().providers.openai_oauth?.binary;
+
+  const modelSync =
+    args.modelSync ??
+    new ModelSyncService({
+      modelDiscovery,
+      metadataRegistry: args.metadataRegistry,
+      catalogCache: args.catalogCache,
+      secrets,
+      authProbe: (opts) =>
+        probeJcodeAuthStatus(resolveJcodeBinary(configuredJcodeBin), opts),
+      authWatcher: args.authWatcher,
+      getSnapshot: () => orchestrator.getSnapshot(),
+      getActiveClientCount: () => wsHub?.getClientCount() ?? 0,
+      onCatalogUpdated: (catalog) => {
+        wsHub?.broadcast({ type: "models.updated", catalog });
+      },
+      onAuthUpdated: (jcodeAuth) => {
+        wsHub?.broadcast({ type: "auth.updated", jcodeAuth });
+      },
+    });
   const resolvedStaticDir = staticDir ? path.resolve(staticDir) : null;
   const host = args.host ?? orchestrator.getConfig().office.host ?? "127.0.0.1";
   const requestedPort =
@@ -68,7 +105,23 @@ export async function startOfficeHttpServer(args: {
         return;
       }
 
-      if (args.accessToken) {
+      if (!isHostHeaderValid(req.headers.host, host, isLoopback)) {
+        sendJson(req, res, 400, { error: "Invalid Host header" }, cors);
+        return;
+      }
+
+      let url: URL;
+      try {
+        url = new URL(
+          req.url ?? "/",
+          `http://${req.headers.host ?? "localhost"}`
+        );
+      } catch {
+        sendJson(req, res, 400, { error: "Invalid request URL or Host header" }, cors);
+        return;
+      }
+
+      if (args.accessToken && url.pathname.startsWith("/api/")) {
         const auth = req.headers["authorization"];
         if (!tokensEqual(auth, `Bearer ${args.accessToken}`)) {
           sendJson(
@@ -81,11 +134,6 @@ export async function startOfficeHttpServer(args: {
           return;
         }
       }
-
-      const url = new URL(
-        req.url ?? "/",
-        `http://${req.headers.host ?? "localhost"}`
-      );
 
       if (
         await handleSystemRoutes({
@@ -107,6 +155,7 @@ export async function startOfficeHttpServer(args: {
           orchestrator,
           secrets,
           modelDiscovery,
+          modelSync,
           cors,
         })
       ) {
@@ -161,7 +210,7 @@ export async function startOfficeHttpServer(args: {
     }
   });
 
-  const wsHub = attachWebSocketHub({
+  wsHub = attachWebSocketHub({
     server,
     orchestrator,
     host,
@@ -169,6 +218,15 @@ export async function startOfficeHttpServer(args: {
     accessToken: args.accessToken,
     allowedOrigins,
   });
+
+  if (args.enableInitialModelSync) {
+    void args.metadataRegistry
+      ?.refresh(false)
+      .then(() => modelSync.syncAll({ forceRefresh: false, notify: true }))
+      .catch(() => {
+        // Initial boot sync falls back to warm-started cache or curated catalog.
+      });
+  }
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -182,8 +240,12 @@ export async function startOfficeHttpServer(args: {
   return {
     server,
     port: actualPort,
+    modelSync,
     close: async () => {
-      await wsHub.close();
+      if (!args.modelSync) {
+        modelSync.dispose();
+      }
+      await wsHub?.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };

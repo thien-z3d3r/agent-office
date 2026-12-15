@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { AgentRoleIdSchema, ProviderIdSchema } from "./common.ts";
+import {
+  AgentRoleIdSchema,
+  ModelIdValueSchema,
+  ProviderIdSchema,
+} from "./common.ts";
 import {
   AutonomyLevelSchema,
   PipelineProfileSchema,
@@ -88,7 +92,7 @@ export const TaskTableRowSchema = z.object({
   role: AgentRoleIdSchema,
   provider: ProviderIdSchema,
   subAgentId: z.string().min(1),
-  model: z.string().trim().min(1).nullable().optional(),
+  model: ModelIdValueSchema.nullable().optional(),
   title: z.string().min(1),
   artifactOrCmd: z.string(),
   status: TaskStatusSchema,

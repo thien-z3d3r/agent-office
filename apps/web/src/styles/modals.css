@@ -51,6 +51,17 @@
     background: var(--color-accent-muted);
   }
 
+  .model-option-btn[data-unavailable="true"] {
+    opacity: 0.68;
+    border-style: dashed;
+  }
+
+  .error-boundary-fallback {
+    padding: var(--spacing-4);
+    max-width: 520px;
+    margin: var(--spacing-6) auto;
+  }
+
   .role-override-card {
     padding: 10px 12px;
     border-radius: var(--radius-element);

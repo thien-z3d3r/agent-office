@@ -19,8 +19,10 @@ export const MANAGED_SECRET_KEY_SET: ReadonlySet<string> = new Set(
 
 export const SCRUBBED_SECRET_ENV_KEYS = [
   ...MANAGED_SECRET_KEYS,
+  "ANTHROPIC_AUTH_TOKEN",
   "MOONSHOT_API_KEY",
   "GOOGLE_API_KEY",
+  "GOOGLE_GENERATIVE_AI_API_KEY",
   "OFFICE_MASTER_KEY",
   "OFFICE_ACCESS_TOKEN",
 ] as const;
@@ -46,7 +48,7 @@ export const PROVIDER_METADATA: Record<ProviderId, ProviderMetadata> = {
   claude: {
     authMode: "api-key",
     defaultRuntime: "ai-sdk",
-    supportedRuntimes: ["ai-sdk", "jcode", "claude-agent-sdk", "scripted"],
+    supportedRuntimes: ["ai-sdk", "jcode", "scripted"],
     jcodeProvider: "anthropic-api",
     envKey: "ANTHROPIC_API_KEY",
     defaultModel: PROVIDER_DEFAULT_MODELS.claude,
@@ -54,7 +56,7 @@ export const PROVIDER_METADATA: Record<ProviderId, ProviderMetadata> = {
   openai_oauth: {
     authMode: "jcode-oauth",
     defaultRuntime: "jcode",
-    supportedRuntimes: ["jcode", "codex-sdk", "scripted"],
+    supportedRuntimes: ["jcode", "scripted"],
     jcodeProvider: "openai",
     envKey: "OPENAI_API_KEY",
     defaultModel: PROVIDER_DEFAULT_MODELS.openai_oauth,
@@ -62,7 +64,7 @@ export const PROVIDER_METADATA: Record<ProviderId, ProviderMetadata> = {
   openai_api: {
     authMode: "api-key",
     defaultRuntime: "ai-sdk",
-    supportedRuntimes: ["ai-sdk", "jcode", "codex-sdk", "scripted"],
+    supportedRuntimes: ["ai-sdk", "jcode", "scripted"],
     jcodeProvider: "openai-api",
     envKey: "OPENAI_API_KEY",
     defaultModel: PROVIDER_DEFAULT_MODELS.openai_api,

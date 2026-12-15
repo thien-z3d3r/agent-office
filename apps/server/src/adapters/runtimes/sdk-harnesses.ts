@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import type { AgentEvent } from "@agent-office/protocol";
 import { evaluateCommandPolicy } from "../../domain/command-policy.ts";
-import { validateRuntimeForProvider } from "../../domain/providers.ts";
 import { mapToolToAgentStatus } from "../../domain/roles.ts";
 import type { AgentRunRequest, AgentRuntimePort } from "../../ports/index.ts";
 
@@ -52,7 +51,11 @@ export class ClaudeAgentSdkRuntimeAdapter implements AgentRuntimePort {
   async *run(req: AgentRunRequest): AsyncIterable<AgentEvent> {
     const uid = () => crypto.randomUUID();
     try {
-      validateRuntimeForProvider(req.provider, this.kind);
+      if (req.provider !== "claude") {
+        throw new Error(
+          `Runtime "${this.kind}" only supports provider "claude" (received "${req.provider}").`
+        );
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       yield {
@@ -216,7 +219,11 @@ export class CodexSdkRuntimeAdapter implements AgentRuntimePort {
   async *run(req: AgentRunRequest): AsyncIterable<AgentEvent> {
     const uid = () => crypto.randomUUID();
     try {
-      validateRuntimeForProvider(req.provider, this.kind);
+      if (req.provider !== "openai_oauth" && req.provider !== "openai_api") {
+        throw new Error(
+          `Runtime "${this.kind}" only supports OpenAI providers (received "${req.provider}").`
+        );
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       yield {

@@ -68,6 +68,9 @@ export function parseGlbJsonChunk(buffer: Buffer): GlbJsonChunk {
   if (jsonChunkType !== 0x4e4f534a) {
     throw new Error("First GLB chunk is not JSON");
   }
+  if (20 + jsonChunkLength > buffer.length) {
+    throw new Error("GLB JSON chunk exceeds file size");
+  }
   const jsonStr = buffer.subarray(20, 20 + jsonChunkLength).toString("utf8");
   return JSON.parse(jsonStr) as GlbJsonChunk;
 }

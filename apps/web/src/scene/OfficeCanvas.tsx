@@ -9,6 +9,13 @@ import { preloadOfficeModels } from "./models.ts";
 import { disposeSharedToonCache } from "./toon.ts";
 import { ToonOutlineEffect } from "./toon-outline.ts";
 import {
+  createOfficeNavGrid,
+  findGridPath,
+  IntentQueue,
+  resolveCharacterIntent,
+  type Vec2,
+} from "./nav-and-intent.ts";
+import {
   buildAgentOfficeWorld,
   type BuiltOfficeWorld,
 } from "./world/world-builder.ts";
@@ -228,6 +235,17 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
     applyRenderQuality(storeState.performanceMode);
 
     const prevStatuses = new Map<AgentRoleId, string>();
+    const navGrid = createOfficeNavGrid();
+    const workerNavs = new Map<
+      AgentRoleId,
+      {
+        queue: IntentQueue;
+        goalX: number;
+        goalZ: number;
+        path: Vec2[];
+        pathIdx: number;
+      }
+    >();
     const confetti = new ConfettiSystem();
     scene.add(confetti.group);
 
@@ -353,18 +371,55 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
             hasNeedy = true;
           }
 
+          const intentStatus = live.status;
+          let nav = workerNavs.get(role.id);
+          if (!nav) {
+            nav = {
+              queue: new IntentQueue(600, 3),
+              goalX: pos.x,
+              goalZ: pos.z,
+              path: [],
+              pathIdx: 0,
+            };
+            workerNavs.set(role.id, nav);
+          }
+          const resolvedIntent = nav.queue.enqueue(
+            resolveCharacterIntent(role, live),
+            nowPerf
+          );
+
+          const isSeatedAtDesk =
+            intentStatus === "thinking" ||
+            intentStatus === "reading" ||
+            intentStatus === "done" ||
+            intentStatus === "error" ||
+            (intentStatus === "writing" && role.id !== "pm");
           const targetVec =
-            live.status === "standup"
+            intentStatus === "standup"
               ? desk.meetingSeatWorldPos
-              : desk.seatWorldPos;
+              : isSeatedAtDesk
+                ? desk.seatWorldPos
+                : {
+                    x: resolvedIntent.targetPos.x,
+                    y: 0,
+                    z: resolvedIntent.targetPos.z,
+                  };
           const desiredRotY =
-            live.status === "standup"
+            intentStatus === "standup"
               ? desk.meetingSeatAnchor.rotation.y
               : desk.def.rotY + Math.PI;
 
-          const dx = targetVec.x - pos.x;
-          const dz = targetVec.z - pos.z;
-          const dist = Math.hypot(dx, dz);
+          if (Math.hypot(nav.goalX - targetVec.x, nav.goalZ - targetVec.z) > 0.15) {
+            nav.goalX = targetVec.x;
+            nav.goalZ = targetVec.z;
+            nav.path =
+              findGridPath(
+                navGrid,
+                { x: pos.x, z: pos.z },
+                { x: targetVec.x, z: targetVec.z }
+              ) ?? [{ x: targetVec.x, z: targetVec.z }];
+            nav.pathIdx = 0;
+          }
 
           let workerMoved = false;
           let nextX = pos.x;
@@ -372,22 +427,46 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
           let nextZ = pos.z;
           let nextRotY = desiredRotY;
 
-          if (isReduced || dist < 0.05) {
-            if (dist > 0.001) {
+          const directDist = Math.hypot(targetVec.x - pos.x, targetVec.z - pos.z);
+          if (isReduced || directDist < 0.05) {
+            if (directDist > 0.001) {
               workerMoved = true;
             }
             nextX = targetVec.x;
             nextY = targetVec.y;
             nextZ = targetVec.z;
             nextRotY = desiredRotY;
+            nav.pathIdx = nav.path.length;
           } else {
-            const speed = 4.2;
-            const step = Math.min(dist, speed * dt);
-            nextX = pos.x + (dx / dist) * step;
-            nextZ = pos.z + (dz / dist) * step;
-            nextRotY = Math.atan2(dx, dz);
-            workerMoved = true;
-            sceneActive = true;
+            let waypoint = nav.path[nav.pathIdx] ?? {
+              x: targetVec.x,
+              z: targetVec.z,
+            };
+            while (
+              nav.pathIdx < nav.path.length - 1 &&
+              Math.hypot(waypoint.x - pos.x, waypoint.z - pos.z) < 0.18
+            ) {
+              nav.pathIdx++;
+              waypoint = nav.path[nav.pathIdx]!;
+            }
+            const wx = waypoint.x - pos.x;
+            const wz = waypoint.z - pos.z;
+            const wDist = Math.hypot(wx, wz);
+            if (wDist > 0.001) {
+              const speed = 4.2;
+              const step = Math.min(wDist, speed * dt);
+              nextX = pos.x + (wx / wDist) * step;
+              nextZ = pos.z + (wz / wDist) * step;
+              nextRotY = Math.atan2(wx, wz);
+              workerMoved = true;
+              sceneActive = true;
+            }
+            // Ground walking actors at y=0 and transition smoothly to seat height only within chair reach.
+            const remainingToGoal = Math.hypot(
+              targetVec.x - nextX,
+              targetVec.z - nextZ
+            );
+            nextY = remainingToGoal > 0.35 ? 0 : targetVec.y;
           }
 
           workerPool.setTransform(role.id, nextX, nextY, nextZ, nextRotY);
@@ -668,6 +747,18 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
       wake(false);
     };
 
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      clearDeferredWake();
+      stopLoop();
+    };
+    const onContextRestored = () => {
+      timer.reset();
+      wake(true);
+    };
+
+    canvas.addEventListener("webglcontextlost", onContextLost);
+    canvas.addEventListener("webglcontextrestored", onContextRestored);
     canvas.addEventListener("pointerdown", onPointerDown);
     canvas.addEventListener("pointerup", onPointerUp);
     canvas.addEventListener("wheel", onWheel, { passive: true });
@@ -689,6 +780,8 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
       window.removeEventListener("resize", onResize);
       window.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointerup", onPointerUp);
       canvas.removeEventListener("wheel", onWheel);
@@ -702,6 +795,7 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
       worldRef.current.workerPool?.dispose();
       worldRef.current.laptopPool?.dispose();
       prevStatuses.clear();
+      workerNavs.clear();
       confetti.dispose();
       worldRef.current.world?.dispose();
       sun.shadow.dispose();

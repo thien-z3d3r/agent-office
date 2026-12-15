@@ -102,6 +102,58 @@ export const ModelTierSchema = z.enum([
 ]);
 export type ModelTier = z.infer<typeof ModelTierSchema>;
 
+export const ModelApiStyleSchema = z.enum([
+  "anthropic-messages",
+  "openai-chat",
+  "openai-responses",
+  "gemini-generateContent",
+]);
+export type ModelApiStyle = z.infer<typeof ModelApiStyleSchema>;
+
+export const ModelCapabilitiesSchema = z.object({
+  tools: z.boolean(),
+  reasoning: z.boolean(),
+  vision: z.boolean(),
+  promptCaching: z.boolean(),
+  streaming: z.boolean(),
+  apiStyle: ModelApiStyleSchema,
+});
+export type ModelCapabilities = z.infer<typeof ModelCapabilitiesSchema>;
+
+export const ModelPricingSchema = z.object({
+  inputPer1M: z.number().nonnegative(),
+  outputPer1M: z.number().nonnegative(),
+  cachedInputPer1M: z.number().nonnegative().optional(),
+});
+export type ModelPricing = z.infer<typeof ModelPricingSchema>;
+
+export const ModelLifecycleSchema = z.enum([
+  "live",
+  "curated_fallback",
+  "deprecated",
+  "unavailable",
+]);
+export type ModelLifecycle = z.infer<typeof ModelLifecycleSchema>;
+
+export const ModelSyncStatusSchema = z.enum([
+  "ok",
+  "auth_missing",
+  "auth_expired",
+  "cli_missing",
+  "rate_limited",
+  "network_error",
+]);
+export type ModelSyncStatus = z.infer<typeof ModelSyncStatusSchema>;
+
+export const ModelAliasSchema = z.enum([
+  "auto:flagship",
+  "auto:coding",
+  "auto:balanced",
+  "auto:fast",
+  "auto:reasoning",
+]);
+export type ModelAlias = z.infer<typeof ModelAliasSchema>;
+
 export const ModelCatalogEntrySchema = z.object({
   id: ModelIdValueSchema,
   label: z.string().min(1),
@@ -112,6 +164,11 @@ export const ModelCatalogEntrySchema = z.object({
   isDefault: z.boolean().optional(),
   source: z.enum(["curated", "live", "custom"]),
   available: z.boolean(),
+  capabilities: ModelCapabilitiesSchema.optional(),
+  pricing: ModelPricingSchema.optional(),
+  lifecycle: ModelLifecycleSchema.optional(),
+  authSource: z.enum(["api-key", "oauth-jcode", "oauth-direct"]).optional(),
+  createdAt: z.string().optional(),
 });
 export type ModelCatalogEntry = z.infer<typeof ModelCatalogEntrySchema>;
 
@@ -123,6 +180,10 @@ export const ProviderModelCatalogSchema = z.object({
   source: z.enum(["curated", "live"]),
   models: z.array(ModelCatalogEntrySchema),
   discoveredAt: z.string().min(1),
+  syncStatus: ModelSyncStatusSchema.optional(),
+  syncError: z.string().nullable().optional(),
+  stale: z.boolean().optional(),
+  deprecatedPinnedModels: z.array(z.string()).optional(),
 });
 export type ProviderModelCatalog = z.infer<typeof ProviderModelCatalogSchema>;
 

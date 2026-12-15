@@ -3,6 +3,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import type {
   AgentEvent,
+  ModelCatalogEntry,
   ProviderConfig,
   ProviderId,
 } from "@agent-office/protocol";
@@ -18,8 +19,10 @@ import type {
   SecretStorePort,
   WorkspacePort,
 } from "../../../ports/index.ts";
+import { resolveSafeWorktreePath } from "../../git/path-guard.ts";
 import {
   defaultProviderInvoker,
+  UpstreamModelError,
   type ModelTurnResult,
   type ProviderModelInvoker,
 } from "./provider-invokers.ts";
@@ -30,6 +33,14 @@ export { defaultProviderInvoker };
 export type { ModelTurnResult, ProviderModelInvoker };
 
 const MAX_READ_CHARS = 12_000;
+
+export interface AiSdkRuntimeOptions {
+  onModelError?: (provider: ProviderId, model: string) => void;
+  resolveModelEntry?: (
+    provider: ProviderId,
+    modelSpec: string
+  ) => ModelCatalogEntry | undefined;
+}
 
 type ToolCallSpec = NonNullable<ModelTurnResult["toolCalls"]>[number];
 
@@ -44,19 +55,22 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
   private readonly invoker: ProviderModelInvoker;
   private readonly maxTurns: number;
   private readonly providerConfigs?: Partial<Record<ProviderId, ProviderConfig>>;
+  private readonly options?: AiSdkRuntimeOptions;
 
   constructor(
     secrets: SecretStorePort,
     workspace: WorkspacePort,
     invoker: ProviderModelInvoker = defaultProviderInvoker,
     maxTurns: number = 10,
-    providerConfigs?: Partial<Record<ProviderId, ProviderConfig>>
+    providerConfigs?: Partial<Record<ProviderId, ProviderConfig>>,
+    options?: AiSdkRuntimeOptions
   ) {
     this.secrets = secrets;
     this.workspace = workspace;
     this.invoker = invoker;
     this.maxTurns = maxTurns;
     this.providerConfigs = providerConfigs;
+    this.options = options;
   }
 
   async *run(req: AgentRunRequest): AsyncIterable<AgentEvent> {
@@ -100,7 +114,12 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
       throw new Error(errMsg);
     }
 
-    const model = req.model?.trim() || providerMeta.defaultModel;
+    const requestedModel = req.model?.trim() || providerMeta.defaultModel;
+    const resolvedEntry = this.options?.resolveModelEntry?.(
+      provider,
+      requestedModel
+    );
+    const model = resolvedEntry?.id ?? requestedModel;
     const baseUrl = this.providerConfigs?.[provider]?.baseUrl;
     const systemPrompt = buildRoleSystemPrompt(req.role);
 
@@ -109,6 +128,9 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
     ];
 
     for (let turn = 0; turn < this.maxTurns; turn++) {
+      if (req.signal.aborted) {
+        throw new Error(`Stage run ${req.runId} aborted`);
+      }
       yield {
         id: uid(),
         ts: Date.now(),
@@ -128,11 +150,17 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
           apiKey,
           model,
           baseUrl,
+          capabilities: resolvedEntry?.capabilities,
+          pricing: resolvedEntry?.pricing,
+          maxOutputTokens: resolvedEntry?.maxOutputTokens,
           systemPrompt,
           messages,
           signal: req.signal,
         });
       } catch (err) {
+        if (err instanceof UpstreamModelError && err.isModelNotFound) {
+          this.options?.onModelError?.(provider, model);
+        }
         const msg = err instanceof Error ? err.message : String(err);
         yield {
           id: uid(),
@@ -250,8 +278,11 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
                 };
               }
               if (call.tool === "read" && targetPath) {
-                const full = path.resolve(req.worktreePath, targetPath);
                 try {
+                  const full = await resolveSafeWorktreePath(
+                    req.worktreePath,
+                    targetPath
+                  );
                   const content = (await fsp.readFile(full, "utf8")).slice(
                     0,
                     MAX_READ_CHARS
@@ -262,12 +293,19 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
                     preview: `Read ${targetPath} (${content.length} chars)`,
                     observation: `Content of ${targetPath}:\n${content}`,
                   };
-                } catch {
+                } catch (err) {
+                  const msg =
+                    err instanceof Error ? err.message : String(err);
+                  const escaped = msg.includes("escapes worktree");
                   return {
                     call,
                     ok: false,
-                    preview: `Read ${targetPath} (not found)`,
-                    observation: `Content of ${targetPath}:\n[File not found]`,
+                    preview: escaped
+                      ? `Denied ${targetPath} (${msg})`
+                      : `Read ${targetPath} (not found)`,
+                    observation: escaped
+                      ? `Tool read DENIED: ${msg}`
+                      : `Content of ${targetPath}:\n[File not found]`,
                   };
                 }
               }
@@ -360,7 +398,25 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
         };
 
         if (call.tool === "edit" && targetPath) {
-          const full = path.resolve(req.worktreePath, targetPath);
+          let full: string;
+          try {
+            full = await resolveSafeWorktreePath(req.worktreePath, targetPath);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            yield {
+              id: uid(),
+              ts: Date.now(),
+              t: "tool.end",
+              agentId: req.role.id,
+              runId: req.runId,
+              ticketId: req.ticket.id,
+              callId: call.id,
+              ok: false,
+              preview: msg,
+            };
+            observations.push(`Edit DENIED: ${msg}`);
+            continue;
+          }
           const oldStr = call.args["old_string"] ?? "";
           const newStr = call.args["new_string"] ?? "";
           let current: string | null = null;
@@ -413,7 +469,27 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
             observations.push(`Edited ${targetPath} successfully.`);
           }
         } else if (call.tool === "write" && targetPath) {
-          const full = path.resolve(req.worktreePath, targetPath);
+          let full: string;
+          try {
+            full = await resolveSafeWorktreePath(req.worktreePath, targetPath, {
+              allowMissingLeaf: true,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            yield {
+              id: uid(),
+              ts: Date.now(),
+              t: "tool.end",
+              agentId: req.role.id,
+              runId: req.runId,
+              ticketId: req.ticket.id,
+              callId: call.id,
+              ok: false,
+              preview: msg,
+            };
+            observations.push(`Write DENIED: ${msg}`);
+            continue;
+          }
           await fsp.mkdir(path.dirname(full), { recursive: true });
           await fsp.writeFile(full, call.args["content"] ?? "", "utf8");
           yield {
@@ -478,7 +554,9 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
 
           const execRes = await this.workspace.runShellCommand(
             req.worktreePath,
-            command
+            command,
+            undefined,
+            req.signal
           );
           const ok = execRes.exitCode === 0;
           yield {
@@ -497,7 +575,7 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
             ).slice(0, 140),
           };
           observations.push(
-            `Exit ${execRes.exitCode}\nstdout: ${execRes.stdout}\nstderr: ${execRes.stderr}`
+            `Exit ${execRes.exitCode}\nstdout: ${execRes.stdout.slice(0, MAX_READ_CHARS)}\nstderr: ${execRes.stderr.slice(0, MAX_READ_CHARS)}`
           );
         } else {
           yield {
