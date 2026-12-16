@@ -217,7 +217,8 @@ async function invokeAnthropic(
 }
 
 async function invokeGemini(
-  args: Parameters<ProviderModelInvoker>[0]
+  args: Parameters<ProviderModelInvoker>[0],
+  authScheme: "api-key" | "bearer" = "api-key"
 ): Promise<ModelTurnResult> {
   const root = validateUpstreamBaseUrl(args.baseUrl ?? DEFAULT_GEMINI_BASE);
   const url = `${root}/models/${encodeURIComponent(args.model)}:generateContent`;
@@ -233,15 +234,23 @@ async function invokeGemini(
     payload["generationConfig"] = { maxOutputTokens: args.maxOutputTokens };
   }
 
+  const headers: Record<string, string> =
+    authScheme === "bearer"
+      ? {
+          "content-type": "application/json",
+          authorization: `Bearer ${args.apiKey}`,
+        }
+      : {
+          "content-type": "application/json",
+          "x-goog-api-key": args.apiKey,
+        };
+
   const data = (await fetchJsonWithRetry(
-    "Gemini",
+    authScheme === "bearer" ? "Antigravity OAuth" : "Gemini",
     url,
     {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-goog-api-key": args.apiKey,
-      },
+      headers,
       body: JSON.stringify(payload),
     },
     args.signal
@@ -388,6 +397,20 @@ export const defaultProviderInvoker: ProviderModelInvoker = async (args) => {
   }
   if (args.provider === "gemini") {
     return invokeGemini(args);
+  }
+  if (args.provider === "antigravity_oauth") {
+    const configuredBase =
+      args.baseUrl ?? process.env["ANTIGRAVITY_BASE_URL"]?.trim();
+    if (
+      configuredBase &&
+      !configuredBase.includes("generativelanguage.googleapis.com")
+    ) {
+      return invokeOpenAiCompatible({ ...args, baseUrl: configuredBase });
+    }
+    return invokeGemini(
+      { ...args, baseUrl: configuredBase || undefined },
+      "bearer"
+    );
   }
   if (args.provider === "openai_api" || args.provider === "kimi_code") {
     return invokeOpenAiCompatible(args);

@@ -277,7 +277,7 @@ test("Role tool curation and single-provider runtime validation work", () => {
   );
 
   const claudeDefaults = resolveProviderDefaults("claude", undefined, "  claude-opus-4-1  ");
-  assert.equal(claudeDefaults.runtime, "ai-sdk");
+  assert.equal(claudeDefaults.runtime, "default-harness");
   assert.equal(claudeDefaults.model, "claude-opus-4-1");
 
   const blankModelDefaults = resolveProviderDefaults("kimi_code", "jcode", "   ");
@@ -401,8 +401,14 @@ test("File-backed SQLiteOfficeStore enables WAL mode and listConfiguredKeys hand
   }
 });
 
-test("CURATED_MODEL_CATALOG covers all 6 providers with 1 matching default each and merges live discoveries cleanly", () => {
-  assert.equal(ALL_PROVIDER_IDS.length, 6);
+test("CURATED_MODEL_CATALOG covers all 7 providers with 1 matching default each and merges live discoveries cleanly", () => {
+  assert.equal(ALL_PROVIDER_IDS.length, 7);
+  validateRuntimeForProvider("antigravity_oauth", "default-harness");
+  validateRuntimeForProvider("antigravity_oauth", "ai-sdk");
+  assert.throws(() => validateRuntimeForProvider("antigravity_oauth", "jcode"));
+  for (const provider of ALL_PROVIDER_IDS) {
+    assert.doesNotThrow(() => validateRuntimeForProvider(provider, "default-harness"));
+  }
   for (const provider of ALL_PROVIDER_IDS) {
     const models = CURATED_MODEL_CATALOG[provider];
     assert.ok(models.length >= 3, `${provider} should have >= 3 curated models`);

@@ -5,6 +5,7 @@ import {
   ModelIdValueSchema,
   ProviderIdSchema,
   RoleModelOverridesSchema,
+  RoleRuntimeOverridesSchema,
   RuntimeKindSchema,
 } from "./common.ts";
 import {
@@ -122,6 +123,7 @@ export const AgentEventSchema = z.discriminatedUnion("t", [
     runtime: RuntimeKindSchema,
     model: ModelIdValueSchema.nullable().optional(),
     roleModels: RoleModelOverridesSchema.optional(),
+    roleRuntimes: RoleRuntimeOverridesSchema.optional(),
   }),
   z.object({
     ...BaseEventFields,

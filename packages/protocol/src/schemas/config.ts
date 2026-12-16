@@ -4,15 +4,16 @@ import {
   ModelIdValueSchema,
   ProviderIdSchema,
   RoleModelOverridesSchema,
+  RoleRuntimeOverridesSchema,
   RuntimeKindSchema,
 } from "./common.ts";
 
 export const ProviderConfigSchema = z.object({
-  authMode: z.enum(["jcode-oauth", "api-key"]),
+  authMode: z.enum(["jcode-oauth", "oauth", "api-key"]),
   binary: z.string().optional(),
   envKey: z.string().optional(),
   baseUrl: z.string().url().optional(),
-  jcodeProvider: z.string(),
+  jcodeProvider: z.string().optional(),
 });
 export type ProviderConfig = z.infer<typeof ProviderConfigSchema>;
 
@@ -47,6 +48,7 @@ export const OfficeConfigSchema = z.object({
   activeRuntime: RuntimeKindSchema.optional(),
   activeModel: ModelIdValueSchema.nullable().optional(),
   roleModels: RoleModelOverridesSchema.optional(),
+  roleRuntimes: RoleRuntimeOverridesSchema.optional(),
   office: z.object({
     name: z.string().min(1),
     host: z.string().default("127.0.0.1"),

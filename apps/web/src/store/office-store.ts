@@ -109,11 +109,13 @@ export interface OfficeStoreState {
     provider: ProviderId,
     runtime?: RuntimeKind,
     model?: string | null,
-    roleModels?: Partial<Record<AgentRoleId, string | null>>
+    roleModels?: Partial<Record<AgentRoleId, string | null>>,
+    roleRuntimes?: Partial<Record<AgentRoleId, RuntimeKind | null>>
   ) => Promise<void>;
   updateProviderModels: (input: {
     model?: string | null;
     roleModels?: Partial<Record<AgentRoleId, string | null>>;
+    roleRuntimes?: Partial<Record<AgentRoleId, RuntimeKind | null>>;
     resetRoles?: boolean;
   }) => Promise<void>;
 }
@@ -595,13 +597,14 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => {
       }
     },
 
-    setActiveProvider: async (provider, runtime, model, roleModels) => {
+    setActiveProvider: async (provider, runtime, model, roleModels, roleRuntimes) => {
       try {
         const event = await postActiveProvider(
           provider,
           runtime,
           model,
-          roleModels
+          roleModels,
+          roleRuntimes
         );
         const alreadyReduced = event ? markEventSeen(event.id) : false;
         set((prev) => {
@@ -643,6 +646,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => {
                 ...prev.snapshot,
                 activeModel: res.activeModel,
                 roleModels: res.roleModels,
+                roleRuntimes: res.roleRuntimes,
               };
           const cached = prev.modelCatalogByProvider[nextSnapshot.activeProvider];
           return {

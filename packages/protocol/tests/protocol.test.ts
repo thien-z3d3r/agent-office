@@ -9,11 +9,14 @@ import {
   OfficeConfigSchema,
   PROVIDER_DEFAULT_MODELS,
   RoleModelOverridesSchema,
+  RoleRuntimeOverridesSchema,
   TicketSchema,
   createInitialOfficeState,
   normalizeRoleModels,
+  normalizeRoleRuntimes,
   officeReducer,
   resolveModelForRole,
+  resolveRuntimeForRole,
   type AgentEvent,
 } from "../src/index.ts";
 
@@ -26,7 +29,7 @@ test("office.config.yaml validates against OfficeConfigSchema with single active
   assert.equal(result.success, true, result.success ? "" : JSON.stringify(result.error.issues));
   if (result.success) {
     assert.equal(result.data.activeProvider, "antigravity");
-    assert.equal(result.data.activeRuntime, "jcode");
+    assert.equal(result.data.activeRuntime, "default-harness");
     assert.equal(result.data.roles.length, 8);
     assert.equal(result.data.providers.antigravity?.jcodeProvider, "antigravity");
     assert.equal(result.data.providers.kimi_code?.baseUrl, "https://api.kimi.com/coding/v1");
@@ -894,4 +897,49 @@ test("officeReducer protects concurrent activeTool, cleans terminal approvals/ag
   });
   assert.equal(state.agents.be.targetZone, null);
   assert.equal(state.agents.be.activeTool, null);
+});
+
+test("roleRuntimes normalizes, resolves per worker role, and resets on provider change", () => {
+  assert.equal(RoleRuntimeOverridesSchema.safeParse({ be: "default-harness", qa: "ai-sdk" }).success, true);
+  assert.equal(RoleRuntimeOverridesSchema.safeParse({ unknown: "default-harness" }).success, false);
+
+  const normalized = normalizeRoleRuntimes({ be: "default-harness", qa: null });
+  assert.deepEqual(normalized, { be: "default-harness" });
+
+  assert.equal(
+    resolveRuntimeForRole({
+      roleId: "be",
+      activeRuntime: "ai-sdk",
+      roleRuntimes: normalized,
+    }),
+    "default-harness"
+  );
+  assert.equal(
+    resolveRuntimeForRole({
+      roleId: "fe",
+      activeRuntime: "ai-sdk",
+      roleRuntimes: normalized,
+    }),
+    "ai-sdk"
+  );
+
+  let s = createInitialOfficeState();
+  s = officeReducer(s, {
+    id: "rr-1",
+    ts: 2000,
+    t: "provider.changed",
+    provider: "claude",
+    runtime: "ai-sdk",
+    roleRuntimes: { be: "default-harness" },
+  });
+  assert.deepEqual(s.roleRuntimes, { be: "default-harness" });
+
+  s = officeReducer(s, {
+    id: "rr-2",
+    ts: 2010,
+    t: "provider.changed",
+    provider: "gemini",
+    runtime: "default-harness",
+  });
+  assert.deepEqual(s.roleRuntimes, {});
 });

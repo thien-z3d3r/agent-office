@@ -48,7 +48,7 @@ export interface FrontendProviderMeta {
   id: ProviderId;
   label: string;
   shortLabel: string;
-  authMode: "jcode-oauth" | "api-key";
+  authMode: "jcode-oauth" | "oauth" | "api-key";
   defaultRuntime: RuntimeKind;
   compatibleRuntimes: readonly RuntimeKind[];
   defaultModel: string;
@@ -60,6 +60,7 @@ export interface FrontendProviderMeta {
     | "kimi"
     | "gemini-api";
   secretKey?:
+    | "ANTIGRAVITY_OAUTH_TOKEN"
     | "ANTHROPIC_API_KEY"
     | "OPENAI_API_KEY"
     | "KIMI_API_KEY"
@@ -69,7 +70,8 @@ export interface FrontendProviderMeta {
 }
 
 export const RUNTIME_LABELS: Record<RuntimeKind, string> = {
-  "ai-sdk": "Direct AI SDK (Encrypted API Key)",
+  "default-harness": "Default Harness (Coding & Workers)",
+  "ai-sdk": "Direct AI SDK (Encrypted Credential)",
   jcode: "jcode CLI (Local Harness)",
   "claude-agent-sdk": "Claude Agent SDK",
   "codex-sdk": "Codex SDK",
@@ -80,21 +82,34 @@ export const PROVIDER_CATALOG: readonly FrontendProviderMeta[] = [
   {
     id: "antigravity",
     label: "Antigravity (jcode OAuth)",
-    shortLabel: "Antigravity",
+    shortLabel: "Antigravity (jcode)",
     authMode: "jcode-oauth",
-    defaultRuntime: "jcode",
-    compatibleRuntimes: ["jcode"],
+    defaultRuntime: "default-harness",
+    compatibleRuntimes: ["default-harness", "jcode"],
     defaultModel: PROVIDER_DEFAULT_MODELS.antigravity,
     jcodeAuthKey: "antigravity",
     hint: "Uses local jcode CLI OAuth state. Tokens stay inside jcode.",
+  },
+  {
+    id: "antigravity_oauth",
+    label: "Antigravity (Direct OAuth)",
+    shortLabel: "Antigravity (OAuth)",
+    authMode: "oauth",
+    defaultRuntime: "default-harness",
+    compatibleRuntimes: ["default-harness", "ai-sdk"],
+    defaultModel: PROVIDER_DEFAULT_MODELS.antigravity_oauth,
+    jcodeAuthKey: "antigravity",
+    secretKey: "ANTIGRAVITY_OAUTH_TOKEN",
+    secretLabel: "Antigravity OAuth Access Token (ANTIGRAVITY_OAUTH_TOKEN)",
+    hint: "Direct OAuth Bearer auth without jcode. Works with Google Gemini OAuth or ANTIGRAVITY_BASE_URL.",
   },
   {
     id: "claude",
     label: "Claude (Console API Key)",
     shortLabel: "Claude",
     authMode: "api-key",
-    defaultRuntime: "ai-sdk",
-    compatibleRuntimes: ["ai-sdk", "jcode"],
+    defaultRuntime: "default-harness",
+    compatibleRuntimes: ["default-harness", "ai-sdk", "jcode"],
     defaultModel: PROVIDER_DEFAULT_MODELS.claude,
     jcodeAuthKey: "anthropic-api",
     secretKey: "ANTHROPIC_API_KEY",
@@ -106,8 +121,8 @@ export const PROVIDER_CATALOG: readonly FrontendProviderMeta[] = [
     label: "OpenAI (ChatGPT OAuth)",
     shortLabel: "OpenAI (ChatGPT OAuth)",
     authMode: "jcode-oauth",
-    defaultRuntime: "jcode",
-    compatibleRuntimes: ["jcode"],
+    defaultRuntime: "default-harness",
+    compatibleRuntimes: ["default-harness", "jcode"],
     defaultModel: PROVIDER_DEFAULT_MODELS.openai_oauth,
     jcodeAuthKey: "openai",
     hint: "Uses local jcode ChatGPT OAuth login. Tokens stay inside jcode.",
@@ -117,8 +132,8 @@ export const PROVIDER_CATALOG: readonly FrontendProviderMeta[] = [
     label: "OpenAI (Platform API Key)",
     shortLabel: "OpenAI (API Key)",
     authMode: "api-key",
-    defaultRuntime: "ai-sdk",
-    compatibleRuntimes: ["ai-sdk", "jcode"],
+    defaultRuntime: "default-harness",
+    compatibleRuntimes: ["default-harness", "ai-sdk", "jcode"],
     defaultModel: PROVIDER_DEFAULT_MODELS.openai_api,
     jcodeAuthKey: "openai-api",
     secretKey: "OPENAI_API_KEY",
@@ -130,8 +145,8 @@ export const PROVIDER_CATALOG: readonly FrontendProviderMeta[] = [
     label: "Kimi Code (Coding API Key)",
     shortLabel: "Kimi Code",
     authMode: "api-key",
-    defaultRuntime: "ai-sdk",
-    compatibleRuntimes: ["ai-sdk", "jcode"],
+    defaultRuntime: "default-harness",
+    compatibleRuntimes: ["default-harness", "ai-sdk", "jcode"],
     defaultModel: PROVIDER_DEFAULT_MODELS.kimi_code,
     jcodeAuthKey: "kimi",
     secretKey: "KIMI_API_KEY",
@@ -143,8 +158,8 @@ export const PROVIDER_CATALOG: readonly FrontendProviderMeta[] = [
     label: "Gemini (Google API Key)",
     shortLabel: "Gemini",
     authMode: "api-key",
-    defaultRuntime: "ai-sdk",
-    compatibleRuntimes: ["ai-sdk", "jcode"],
+    defaultRuntime: "default-harness",
+    compatibleRuntimes: ["default-harness", "ai-sdk", "jcode"],
     defaultModel: PROVIDER_DEFAULT_MODELS.gemini,
     jcodeAuthKey: "gemini-api",
     secretKey: "GEMINI_API_KEY",
@@ -166,6 +181,17 @@ export function countRoleModelOverrides(
   let count = 0;
   for (const key in roleModels) {
     if (roleModels[key as AgentRoleId]) count += 1;
+  }
+  return count;
+}
+
+export function countRoleRuntimeOverrides(
+  roleRuntimes?: Partial<Record<AgentRoleId, RuntimeKind | null>> | null
+): number {
+  if (!roleRuntimes) return 0;
+  let count = 0;
+  for (const key in roleRuntimes) {
+    if (roleRuntimes[key as AgentRoleId]) count += 1;
   }
   return count;
 }

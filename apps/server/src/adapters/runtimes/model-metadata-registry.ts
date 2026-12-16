@@ -47,6 +47,7 @@ const PROVIDER_SECTION_KEYS: Record<ProviderId, readonly string[]> = {
   openai_oauth: ["openai"],
   gemini: ["google", "google-vertex", "gemini"],
   antigravity: ["google", "anthropic"],
+  antigravity_oauth: ["google", "anthropic"],
   kimi_code: ["moonshotai", "kimi", "kimi-for-coding"],
 };
 

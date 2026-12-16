@@ -26,6 +26,8 @@ import {
   probeJcodeAuthStatus,
 } from "../src/adapters/runtimes/jcode/index.ts";
 import { AiSdkRuntimeAdapter } from "../src/adapters/runtimes/ai-sdk/index.ts";
+import { DefaultHarnessRuntimeAdapter } from "../src/adapters/runtimes/default-harness/index.ts";
+import { buildDefaultHarnessSystemPrompt } from "../src/adapters/runtimes/default-harness/role-playbooks.ts";
 import { runFastWorktreeGrep } from "../src/adapters/runtimes/ai-sdk/worktree-grep.ts";
 import {
   ClaudeAgentSdkRuntimeAdapter,
@@ -1311,4 +1313,106 @@ test("createOfficeSystem forwards runtimeHooks and resolveCatalogModelEntry reso
   } finally {
     sys.store.close();
   }
+});
+
+test("DefaultHarnessRuntimeAdapter injects coding playbooks per role and StageRunner honors roleRuntimes overrides", async () => {
+  const store = new SQLiteOfficeStore(":memory:");
+  store.setSecret("ANTIGRAVITY_OAUTH_TOKEN", "ag-oauth-tok");
+  let capturedSystem = "";
+  let jcodePromptSeen = "";
+
+  const directAdapter = new AiSdkRuntimeAdapter(
+    store,
+    {
+      ensureWorktree: async () => ({ worktreePath: process.cwd(), branch: "main" }),
+      getDiff: async () => "",
+      mergeBranchToMain: async () => "merged",
+      runShellCommand: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    },
+    async (args) => {
+      capturedSystem = args.systemPrompt;
+      return { text: "implemented", inTok: 10, outTok: 5, costUsd: 0.001 };
+    },
+    2,
+    undefined,
+    {
+      systemPromptBuilder: buildDefaultHarnessSystemPrompt,
+      runtimeKindForValidation: "default-harness",
+    }
+  );
+  const jcodeAdapter = new JcodeRuntimeAdapter(
+    store,
+    "jcode",
+    ({ cliArgs }) => {
+      jcodePromptSeen = cliArgs[cliArgs.length - 1] ?? "";
+      return (async function* () {
+        yield JSON.stringify({ type: "done" });
+      })();
+    }
+  );
+
+  const harness = new DefaultHarnessRuntimeAdapter({
+    directAdapter,
+    jcodeAdapter,
+  });
+
+  const beRole: RoleConfig = {
+    id: "be",
+    title: "Backend Engineer",
+    zone: "dev_pod_be",
+    tint: "#10b981",
+    accessory: "coffee_mug",
+    tools: ["read", "edit", "bash"],
+    allowCommands: ["npm test"],
+  };
+  const ticket: Ticket = {
+    id: "T-DH",
+    title: "Harness check",
+    description: "Verify role playbook",
+    size: "S",
+    stage: "InProgress",
+    assignee: "be",
+    authorRole: "be",
+    reviewRounds: 0,
+    qaBounces: 0,
+    spentUsd: 0,
+    comments: [],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  const directEvents: AgentEvent[] = [];
+  for await (const ev of harness.run({
+    runId: "r-dh-1",
+    ticket,
+    role: beRole,
+    provider: "antigravity_oauth",
+    model: "gemini-2.5-pro",
+    prompt: "Implement feature",
+    worktreePath: process.cwd(),
+    signal: new AbortController().signal,
+    requestApproval: async () => true,
+  })) {
+    directEvents.push(ev);
+  }
+  assert.ok(capturedSystem.includes("[Default Coding Harness]"));
+  assert.ok(capturedSystem.includes("worktree & hexagonal limits"));
+  assert.ok(directEvents.some((e) => e.t === "agent.status" && e.status === "done"));
+
+  for await (const _ev of harness.run({
+    runId: "r-dh-2",
+    ticket,
+    role: beRole,
+    provider: "antigravity",
+    model: "gemini-2.5-pro",
+    prompt: "Implement via jcode",
+    worktreePath: process.cwd(),
+    signal: new AbortController().signal,
+    requestApproval: async () => true,
+  })) {
+    // Drain jcode delegated stream.
+  }
+  assert.ok(jcodePromptSeen.startsWith("[Default Coding Harness | Role: Backend Engineer (be)]"));
+
+  store.close();
 });

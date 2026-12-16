@@ -21,6 +21,8 @@ export {
   ModelIdValueSchema,
   RoleModelOverridesSchema,
   RoleModelMapSchema,
+  RoleRuntimeOverridesSchema,
+  RoleRuntimeMapSchema,
   ModelTierSchema,
   ModelApiStyleSchema,
   ModelCapabilitiesSchema,
@@ -69,6 +71,8 @@ export type {
   CreateTicketRequest,
   RoleModelOverrides,
   RoleModelMap,
+  RoleRuntimeOverrides,
+  RoleRuntimeMap,
   ModelTier,
   ModelApiStyle,
   ModelCapabilities,
@@ -99,7 +103,9 @@ export {
 export {
   createInitialOfficeState,
   normalizeRoleModels,
+  normalizeRoleRuntimes,
   resolveModelForRole,
+  resolveRuntimeForRole,
 } from "./state.ts";
 export type {
   AgentLiveState,

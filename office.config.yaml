@@ -1,8 +1,6 @@
-# Agent Office - 8-Role Dev Office Configuration
-
 version: 1
 activeProvider: "antigravity"
-activeRuntime: "jcode"
+activeRuntime: "default-harness"
 office:
   name: "Agent Office"
   host: "127.0.0.1"
@@ -20,6 +18,9 @@ providers:
     binary: "jcode"
     jcodeProvider: "antigravity"
     # Uses local jcode CLI OAuth state; the server never reads or proxies raw OAuth tokens.
+  antigravity_oauth:
+    authMode: "oauth"
+    envKey: "ANTIGRAVITY_OAUTH_TOKEN"
   claude:
     authMode: "api-key"
     envKey: "ANTHROPIC_API_KEY"

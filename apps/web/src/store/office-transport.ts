@@ -47,6 +47,7 @@ export interface OfficeSettingsResponse {
   activeRuntime?: RuntimeKind;
   activeModel?: string | null;
   roleModels?: Partial<Record<AgentRoleId, string>>;
+  roleRuntimes?: Partial<Record<AgentRoleId, RuntimeKind>>;
   configuredKeys: Record<string, boolean>;
   jcodeAuth: Record<string, JcodeAuthInfo>;
 }
@@ -139,6 +140,7 @@ export async function fetchOfficeSettings(): Promise<OfficeSettingsResponse> {
     activeRuntime: data.activeRuntime,
     activeModel: data.activeModel ?? null,
     roleModels: data.roleModels ?? {},
+    roleRuntimes: data.roleRuntimes ?? {},
     configuredKeys: data.configuredKeys ?? {},
     jcodeAuth: data.jcodeAuth ?? {},
   };
@@ -250,17 +252,20 @@ export async function postActiveProvider(
   provider: ProviderId,
   runtime?: RuntimeKind,
   model?: string | null,
-  roleModels?: Partial<Record<AgentRoleId, string | null>>
+  roleModels?: Partial<Record<AgentRoleId, string | null>>,
+  roleRuntimes?: Partial<Record<AgentRoleId, RuntimeKind | null>>
 ): Promise<ProviderChangedEvent | null> {
   const body: {
     provider: ProviderId;
     runtime?: RuntimeKind;
     model?: string | null;
     roleModels?: Partial<Record<AgentRoleId, string | null>>;
+    roleRuntimes?: Partial<Record<AgentRoleId, RuntimeKind | null>>;
   } = { provider };
   if (runtime !== undefined) body.runtime = runtime;
   if (model !== undefined) body.model = model;
   if (roleModels !== undefined) body.roleModels = roleModels;
+  if (roleRuntimes !== undefined) body.roleRuntimes = roleRuntimes;
   const res = await apiFetch("/api/provider", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -281,10 +286,12 @@ export async function postActiveProvider(
 export async function postProviderModels(input: {
   model?: string | null;
   roleModels?: Partial<Record<AgentRoleId, string | null>>;
+  roleRuntimes?: Partial<Record<AgentRoleId, RuntimeKind | null>>;
   resetRoles?: boolean;
 }): Promise<{
   activeModel: string | null;
   roleModels: Partial<Record<AgentRoleId, string>>;
+  roleRuntimes: Partial<Record<AgentRoleId, RuntimeKind>>;
   event: ProviderChangedEvent | null;
 }> {
   const res = await apiFetch("/api/provider/models", {
@@ -295,6 +302,7 @@ export async function postProviderModels(input: {
   const data = (await res.json()) as {
     activeModel?: string | null;
     roleModels?: Partial<Record<AgentRoleId, string>>;
+    roleRuntimes?: Partial<Record<AgentRoleId, RuntimeKind>>;
     event?: Partial<ProviderChangedEvent>;
   };
   const ev = data.event;
@@ -305,6 +313,7 @@ export async function postProviderModels(input: {
   return {
     activeModel: data.activeModel ?? null,
     roleModels: data.roleModels ?? {},
+    roleRuntimes: data.roleRuntimes ?? {},
     event: validEvent,
   };
 }

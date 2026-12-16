@@ -126,6 +126,7 @@ test("stage-runner preserves startedAt < endedAt and coalesces agent.text deltas
       activeRuntime: "scripted",
       activeModel: null,
       roleModels: {},
+      roleRuntimes: {},
       agents: {} as StageRunnerContext["getSnapshot"] extends () => infer S
         ? S extends { agents: infer A }
           ? A
@@ -1120,4 +1121,69 @@ test("Orchestrator executes mergeBranchToMain in live mode, enforces pre-flight 
     store2?.checkpointAndClose();
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
+});
+
+test("StageRunner routes individual worker roles to overridden roleRuntimes (default-harness vs ai-sdk)", async () => {
+  const store = new SQLiteOfficeStore(":memory:");
+  const invokedByRole: Record<string, string[]> = { "ai-sdk": [], "default-harness": [] };
+  const makeStub = (kind: "ai-sdk" | "default-harness"): AgentRuntimePort => ({
+    kind,
+    async *run(req) {
+      invokedByRole[kind]!.push(req.role.id);
+      yield {
+        id: crypto.randomUUID(),
+        ts: Date.now(),
+        t: "agent.text",
+        agentId: req.role.id,
+        runId: req.runId,
+        ticketId: req.ticket.id,
+        delta: "APPROVED",
+      };
+      yield {
+        id: crypto.randomUUID(),
+        ts: Date.now(),
+        t: "agent.status",
+        agentId: req.role.id,
+        runId: req.runId,
+        ticketId: req.ticket.id,
+        status: "done",
+        detail: kind === "default-harness" ? "APPROVED via harness" : "APPROVED",
+      };
+    },
+  });
+
+  const orch = new OfficeOrchestrator({
+    config: {
+      ...loadOfficeConfig(path.join(rootDir, "office.config.yaml")),
+      activeProvider: "claude",
+      activeRuntime: "ai-sdk",
+    },
+    store,
+    workspace: createMemoryWorkspace(process.cwd()),
+    runtimes: new Map([
+      ["ai-sdk", makeStub("ai-sdk")],
+      ["default-harness", makeStub("default-harness")],
+    ]),
+  });
+
+  orch.setModelConfig({ roleRuntimes: { be: "default-harness" } });
+  assert.deepEqual(orch.getSnapshot().roleRuntimes, { be: "default-harness" });
+
+  const { completion } = await orch.submitTicket({
+    title: "Test per-role harness",
+    description: "Route BE to default-harness",
+    size: "S",
+    authorRole: "be",
+    mode: "live",
+    autoApproveMerge: true,
+    syncObsidian: false,
+  });
+  const finalTicket = await completion;
+  assert.equal(finalTicket.stage, "Done");
+  assert.ok(invokedByRole["default-harness"]!.includes("be"));
+  assert.equal(invokedByRole["ai-sdk"]!.includes("be"), false);
+  assert.ok(invokedByRole["ai-sdk"]!.includes("em"));
+
+  await orch.shutdown();
+  store.close();
 });

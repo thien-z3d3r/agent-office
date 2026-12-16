@@ -5,6 +5,7 @@ import {
 } from "@agent-office/protocol";
 
 export const MANAGED_SECRET_KEYS = [
+  "ANTIGRAVITY_OAUTH_TOKEN",
   "ANTHROPIC_API_KEY",
   "OPENAI_API_KEY",
   "KIMI_API_KEY",
@@ -28,7 +29,7 @@ export const SCRUBBED_SECRET_ENV_KEYS = [
 ] as const;
 
 export interface ProviderMetadata {
-  authMode: "jcode-oauth" | "api-key";
+  authMode: "jcode-oauth" | "oauth" | "api-key";
   defaultRuntime: RuntimeKind;
   supportedRuntimes: readonly RuntimeKind[];
   jcodeProvider: string;
@@ -39,48 +40,56 @@ export interface ProviderMetadata {
 export const PROVIDER_METADATA: Record<ProviderId, ProviderMetadata> = {
   antigravity: {
     authMode: "jcode-oauth",
-    defaultRuntime: "jcode",
-    supportedRuntimes: ["jcode", "scripted"],
+    defaultRuntime: "default-harness",
+    supportedRuntimes: ["default-harness", "jcode", "scripted"],
     jcodeProvider: "antigravity",
     envKey: "GEMINI_API_KEY",
     defaultModel: PROVIDER_DEFAULT_MODELS.antigravity,
   },
+  antigravity_oauth: {
+    authMode: "oauth",
+    defaultRuntime: "default-harness",
+    supportedRuntimes: ["default-harness", "ai-sdk", "scripted"],
+    jcodeProvider: "antigravity",
+    envKey: "ANTIGRAVITY_OAUTH_TOKEN",
+    defaultModel: PROVIDER_DEFAULT_MODELS.antigravity_oauth,
+  },
   claude: {
     authMode: "api-key",
-    defaultRuntime: "ai-sdk",
-    supportedRuntimes: ["ai-sdk", "jcode", "scripted"],
+    defaultRuntime: "default-harness",
+    supportedRuntimes: ["default-harness", "ai-sdk", "jcode", "scripted"],
     jcodeProvider: "anthropic-api",
     envKey: "ANTHROPIC_API_KEY",
     defaultModel: PROVIDER_DEFAULT_MODELS.claude,
   },
   openai_oauth: {
     authMode: "jcode-oauth",
-    defaultRuntime: "jcode",
-    supportedRuntimes: ["jcode", "scripted"],
+    defaultRuntime: "default-harness",
+    supportedRuntimes: ["default-harness", "jcode", "scripted"],
     jcodeProvider: "openai",
     envKey: "OPENAI_API_KEY",
     defaultModel: PROVIDER_DEFAULT_MODELS.openai_oauth,
   },
   openai_api: {
     authMode: "api-key",
-    defaultRuntime: "ai-sdk",
-    supportedRuntimes: ["ai-sdk", "jcode", "scripted"],
+    defaultRuntime: "default-harness",
+    supportedRuntimes: ["default-harness", "ai-sdk", "jcode", "scripted"],
     jcodeProvider: "openai-api",
     envKey: "OPENAI_API_KEY",
     defaultModel: PROVIDER_DEFAULT_MODELS.openai_api,
   },
   kimi_code: {
     authMode: "api-key",
-    defaultRuntime: "ai-sdk",
-    supportedRuntimes: ["ai-sdk", "jcode", "scripted"],
+    defaultRuntime: "default-harness",
+    supportedRuntimes: ["default-harness", "ai-sdk", "jcode", "scripted"],
     jcodeProvider: "kimi",
     envKey: "KIMI_API_KEY",
     defaultModel: PROVIDER_DEFAULT_MODELS.kimi_code,
   },
   gemini: {
     authMode: "api-key",
-    defaultRuntime: "ai-sdk",
-    supportedRuntimes: ["ai-sdk", "jcode", "scripted"],
+    defaultRuntime: "default-harness",
+    supportedRuntimes: ["default-harness", "ai-sdk", "jcode", "scripted"],
     jcodeProvider: "gemini-api",
     envKey: "GEMINI_API_KEY",
     defaultModel: PROVIDER_DEFAULT_MODELS.gemini,

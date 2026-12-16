@@ -56,6 +56,7 @@ export interface OfficeStateSnapshot {
   activeRuntime: RuntimeKind;
   activeModel: string | null;
   roleModels: Partial<Record<AgentRoleId, string>>;
+  roleRuntimes: Partial<Record<AgentRoleId, RuntimeKind>>;
   agents: Record<AgentRoleId, AgentLiveState>;
   tickets: Record<string, Ticket>;
   taskTable: Record<string, TaskTableRow>;
@@ -84,6 +85,30 @@ export function normalizeRoleModels(
     }
   }
   return normalized;
+}
+
+export function normalizeRoleRuntimes(
+  input?: Partial<Record<AgentRoleId, RuntimeKind | null>> | null
+): Partial<Record<AgentRoleId, RuntimeKind>> {
+  const normalized: Partial<Record<AgentRoleId, RuntimeKind>> = {};
+  if (!input) {
+    return normalized;
+  }
+  for (const roleId of ALL_ROLE_IDS) {
+    const raw = input[roleId];
+    if (raw) {
+      normalized[roleId] = raw;
+    }
+  }
+  return normalized;
+}
+
+export function resolveRuntimeForRole(args: {
+  roleId: AgentRoleId;
+  activeRuntime: RuntimeKind;
+  roleRuntimes?: Partial<Record<AgentRoleId, RuntimeKind | null>> | null;
+}): RuntimeKind {
+  return args.roleRuntimes?.[args.roleId] ?? args.activeRuntime;
 }
 
 function resolveTierAliasFromCatalog(
@@ -155,9 +180,10 @@ export function createInitialOfficeState(): OfficeStateSnapshot {
   }
   return {
     activeProvider: "antigravity",
-    activeRuntime: "jcode",
+    activeRuntime: "default-harness",
     activeModel: null,
     roleModels: {},
+    roleRuntimes: {},
     agents,
     tickets: {},
     taskTable: {},

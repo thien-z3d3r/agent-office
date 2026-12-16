@@ -29,10 +29,16 @@ import {
 import { ModalDialog } from "../../shared/ui/ModalDialog.tsx";
 import { ModelCatalogTab } from "./ModelCatalogTab.tsx";
 
-const JCODE_PROVIDERS = PROVIDER_CATALOG.map((p) => p.jcodeAuthKey);
+const JCODE_PROVIDERS = Array.from(
+  new Set(
+    PROVIDER_CATALOG.filter((p) =>
+      p.compatibleRuntimes.includes("jcode")
+    ).map((p) => p.jcodeAuthKey)
+  )
+);
 
 const API_KEY_PROVIDERS = PROVIDER_CATALOG.filter(
-  (p) => p.authMode === "api-key" && p.secretKey
+  (p) => (p.authMode === "api-key" || p.authMode === "oauth") && p.secretKey
 );
 
 export interface ProvidersModalProps {
@@ -136,11 +142,15 @@ const ProvidersModalContent: React.FC<{ onClose: () => void }> = ({
       ? isReady
         ? "Ready via jcode OAuth"
         : "Setup Required"
-      : isActiveKeySet
-        ? "Ready (Encrypted Key)"
-        : activeRuntime === "jcode" && activeJcodeInfo?.status === "available"
-          ? "Ready via jcode CLI"
-          : "Setup Required";
+      : activeMeta.authMode === "oauth"
+        ? isActiveKeySet
+          ? "Ready (OAuth Token)"
+          : "OAuth Required"
+        : isActiveKeySet
+          ? "Ready (Encrypted Key)"
+          : activeRuntime === "jcode" && activeJcodeInfo?.status === "available"
+            ? "Ready via jcode CLI"
+            : "Setup Required";
 
   const providerOptions = useMemo(
     () =>
@@ -328,11 +338,15 @@ const ProvidersModalContent: React.FC<{ onClose: () => void }> = ({
                   value={activeRuntime}
                   isDisabled={switchingProvider}
                   description={
-                    activeRuntime === "jcode"
-                      ? "jcode enforces its own CLI tool policy outside Agent Office inline approvals."
-                      : activeMeta.compatibleRuntimes.length === 1
-                        ? "OAuth providers require local jcode runtime."
-                        : undefined
+                    activeRuntime === "default-harness"
+                      ? "Coding-specialized harness supporting all 8 worker roles across every provider."
+                      : activeRuntime === "jcode"
+                        ? "jcode enforces its own CLI tool policy outside Agent Office inline approvals."
+                        : activeMeta.compatibleRuntimes.length === 1
+                          ? activeMeta.authMode === "jcode-oauth"
+                            ? "OAuth providers require local jcode runtime."
+                            : "Uses Direct AI SDK over HTTPS (no local jcode CLI required)."
+                          : undefined
                   }
                   options={runtimeOptions}
                   onChange={(val) => void handleRuntimeChange(val as RuntimeKind)}
@@ -461,7 +475,11 @@ const ProvidersModalContent: React.FC<{ onClose: () => void }> = ({
                                 setErrorKey(null);
                               }
                             }}
-                            placeholder="Paste API key..."
+                            placeholder={
+                              activeMeta.authMode === "oauth"
+                                ? "Paste OAuth access token..."
+                                : "Paste API key..."
+                            }
                           />
                         </StackItem>
 

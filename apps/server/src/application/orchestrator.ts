@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import {
   createInitialOfficeState,
   normalizeRoleModels,
+  normalizeRoleRuntimes,
   officeReducer,
   resolveModelForRole,
   type AgentEvent,
@@ -122,6 +123,12 @@ export class OfficeOrchestrator {
         ? args.config.activeModel.trim()
         : null;
     const initialRoleModels = normalizeRoleModels(args.config.roleModels);
+    const initialRoleRuntimes = normalizeRoleRuntimes(args.config.roleRuntimes);
+    for (const roleRuntime of Object.values(initialRoleRuntimes)) {
+      if (roleRuntime) {
+        validateRuntimeForProvider(initialProvider, roleRuntime);
+      }
+    }
 
     this.state = {
       ...createInitialOfficeState(),
@@ -129,6 +136,7 @@ export class OfficeOrchestrator {
       activeRuntime: initialRuntime,
       activeModel: initialModel,
       roleModels: initialRoleModels,
+      roleRuntimes: initialRoleRuntimes,
     };
 
     const existing = this.store.listAll();
@@ -368,7 +376,8 @@ export class OfficeOrchestrator {
     provider: ProviderId,
     runtime?: RuntimeKind,
     model?: string | null,
-    roleModels?: Partial<Record<AgentRoleId, string | null>>
+    roleModels?: Partial<Record<AgentRoleId, string | null>>,
+    roleRuntimes?: Partial<Record<AgentRoleId, RuntimeKind | null>>
   ): AgentEvent {
     const providerChanged = provider !== this.state.activeProvider;
     const resolvedRuntime =
@@ -391,6 +400,17 @@ export class OfficeOrchestrator {
         : providerChanged
           ? {}
           : this.state.roleModels;
+    const nextRoleRuntimes =
+      roleRuntimes !== undefined
+        ? normalizeRoleRuntimes(roleRuntimes)
+        : providerChanged
+          ? {}
+          : this.state.roleRuntimes;
+    for (const overrideRt of Object.values(nextRoleRuntimes)) {
+      if (overrideRt) {
+        validateRuntimeForProvider(provider, overrideRt);
+      }
+    }
     const ev: AgentEvent = {
       id: crypto.randomUUID(),
       ts: Date.now(),
@@ -399,6 +419,7 @@ export class OfficeOrchestrator {
       runtime: resolvedRuntime,
       model: normalizedModel,
       roleModels: nextRoleModels,
+      roleRuntimes: nextRoleRuntimes,
     };
     this.emit(ev);
     for (const ticket of Object.values(this.state.tickets)) {
@@ -411,6 +432,7 @@ export class OfficeOrchestrator {
   setModelConfig(input: {
     model?: string | null;
     roleModels?: Partial<Record<AgentRoleId, string | null>>;
+    roleRuntimes?: Partial<Record<AgentRoleId, RuntimeKind | null>>;
     resetRoles?: boolean;
   }): AgentEvent {
     const nextModel =
@@ -432,11 +454,24 @@ export class OfficeOrchestrator {
       nextRoleModels = this.state.roleModels;
     }
 
+    let nextRoleRuntimes: Partial<Record<AgentRoleId, RuntimeKind>>;
+    if (input.resetRoles) {
+      nextRoleRuntimes = {};
+    } else if (input.roleRuntimes !== undefined) {
+      nextRoleRuntimes = normalizeRoleRuntimes({
+        ...this.state.roleRuntimes,
+        ...input.roleRuntimes,
+      });
+    } else {
+      nextRoleRuntimes = this.state.roleRuntimes;
+    }
+
     return this.setActiveProvider(
       this.state.activeProvider,
       this.state.activeRuntime,
       nextModel,
-      nextRoleModels
+      nextRoleModels,
+      nextRoleRuntimes
     );
   }
 

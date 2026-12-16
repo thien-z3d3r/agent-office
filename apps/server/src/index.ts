@@ -30,6 +30,8 @@ import {
   createJcodeAuthWatcher,
 } from "./adapters/runtimes/jcode/index.ts";
 import { AiSdkRuntimeAdapter } from "./adapters/runtimes/ai-sdk/index.ts";
+import { DefaultHarnessRuntimeAdapter } from "./adapters/runtimes/default-harness/index.ts";
+import { buildDefaultHarnessSystemPrompt } from "./adapters/runtimes/default-harness/role-playbooks.ts";
 import { createModelMetadataRegistry } from "./adapters/runtimes/model-metadata-registry.ts";
 import { startOfficeHttpServer } from "./adapters/http/server.ts";
 
@@ -100,31 +102,47 @@ export function createOfficeSystem(options?: {
   const configuredJcodeBin =
     config.providers.antigravity?.binary ?? config.providers.openai_oauth?.binary;
 
+  const jcodeAdapter = new JcodeRuntimeAdapter(
+    store,
+    resolveJcodeBinary(configuredJcodeBin),
+    undefined,
+    config.providers,
+    options?.runtimeHooks
+  );
+  const aiSdkAdapter = new AiSdkRuntimeAdapter(
+    store,
+    workspace,
+    undefined,
+    config.limits.maxTurnsPerStage,
+    config.providers,
+    options?.runtimeHooks
+  );
+  const defaultHarnessDirectAdapter = new AiSdkRuntimeAdapter(
+    store,
+    workspace,
+    undefined,
+    config.limits.maxTurnsPerStage,
+    config.providers,
+    {
+      ...options?.runtimeHooks,
+      systemPromptBuilder: buildDefaultHarnessSystemPrompt,
+      runtimeKindForValidation: "default-harness",
+    }
+  );
+
   const runtimes = new Map<RuntimeKind, AgentRuntimePort>();
   runtimes.set(
     "scripted",
     new ScriptedRuntimeAdapter(options?.stepDelayMs ?? 120)
   );
+  runtimes.set("jcode", jcodeAdapter);
+  runtimes.set("ai-sdk", aiSdkAdapter);
   runtimes.set(
-    "jcode",
-    new JcodeRuntimeAdapter(
-      store,
-      resolveJcodeBinary(configuredJcodeBin),
-      undefined,
-      config.providers,
-      options?.runtimeHooks
-    )
-  );
-  runtimes.set(
-    "ai-sdk",
-    new AiSdkRuntimeAdapter(
-      store,
-      workspace,
-      undefined,
-      config.limits.maxTurnsPerStage,
-      config.providers,
-      options?.runtimeHooks
-    )
+    "default-harness",
+    new DefaultHarnessRuntimeAdapter({
+      directAdapter: defaultHarnessDirectAdapter,
+      jcodeAdapter,
+    })
   );
 
   const orchestrator = new OfficeOrchestrator({

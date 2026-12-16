@@ -2,6 +2,7 @@ import type { AgentEvent, AgentRoleId } from "./schemas/index.ts";
 import {
   ALL_ROLE_IDS,
   normalizeRoleModels,
+  normalizeRoleRuntimes,
   type AgentLiveState,
   type OfficeStateSnapshot,
 } from "./state.ts";
@@ -360,12 +361,19 @@ export function officeReducer(
           : providerChanged
             ? {}
             : state.roleModels;
+      const nextRoleRuntimes =
+        event.roleRuntimes !== undefined
+          ? normalizeRoleRuntimes(event.roleRuntimes)
+          : providerChanged
+            ? {}
+            : state.roleRuntimes;
       return {
         ...state,
         activeProvider: event.provider,
         activeRuntime: event.runtime,
         activeModel: event.model ?? null,
         roleModels: nextRoleModels,
+        roleRuntimes: nextRoleRuntimes,
         eventCount,
       };
     }

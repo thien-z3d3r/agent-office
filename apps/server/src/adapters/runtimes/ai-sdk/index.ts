@@ -6,6 +6,8 @@ import type {
   ModelCatalogEntry,
   ProviderConfig,
   ProviderId,
+  RoleConfig,
+  RuntimeKind,
 } from "@agent-office/protocol";
 import { evaluateCommandPolicy } from "../../../domain/command-policy.ts";
 import {
@@ -40,6 +42,8 @@ export interface AiSdkRuntimeOptions {
     provider: ProviderId,
     modelSpec: string
   ) => ModelCatalogEntry | undefined;
+  systemPromptBuilder?: (role: RoleConfig) => string;
+  runtimeKindForValidation?: RuntimeKind;
 }
 
 type ToolCallSpec = NonNullable<ModelTurnResult["toolCalls"]>[number];
@@ -76,8 +80,9 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
   async *run(req: AgentRunRequest): AsyncIterable<AgentEvent> {
     const uid = () => crypto.randomUUID();
     const provider = req.provider;
+    const validationKind = this.options?.runtimeKindForValidation ?? this.kind;
     try {
-      validateRuntimeForProvider(provider, this.kind);
+      validateRuntimeForProvider(provider, validationKind);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       yield {
@@ -121,7 +126,9 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
     );
     const model = resolvedEntry?.id ?? requestedModel;
     const baseUrl = this.providerConfigs?.[provider]?.baseUrl;
-    const systemPrompt = buildRoleSystemPrompt(req.role);
+    const systemPrompt = (
+      this.options?.systemPromptBuilder ?? buildRoleSystemPrompt
+    )(req.role);
 
     const messages: Array<{ role: "user" | "assistant"; content: string }> = [
       { role: "user", content: req.prompt },

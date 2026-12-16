@@ -79,7 +79,6 @@ export const PipelineFlowTab: React.FC<PipelineFlowTabProps> = ({
   const selectedStage =
     stagesMap[selectedStageId] ?? DEFAULT_PIPELINE_STAGES[selectedStageId];
 
-  // Pulse the flow rail only while a stage is actively executing.
   const hasActiveFlow = Boolean(
     activePipeline &&
       ALL_PIPELINE_STAGE_IDS.some((id) => stagesMap[id]?.status === "active")

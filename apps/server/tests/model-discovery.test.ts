@@ -387,3 +387,64 @@ test("ModelMetadataRegistry, live-truth merge, auto:<tier> aliases, drift detect
   syncService.dispose();
   store.close();
 });
+
+test("antigravity_oauth discovers models via Bearer auth on Gemini default or OpenAI-compatible baseUrl", async () => {
+  const store = new SQLiteOfficeStore(":memory:");
+  store.setSecret("ANTIGRAVITY_OAUTH_TOKEN", "ag-oauth-token");
+
+  const defaultDiscovery = createModelDiscoveryAdapter(store, undefined, {
+    fetchFn: async (input, init) => {
+      assert.ok(
+        String(input).startsWith(
+          "https://generativelanguage.googleapis.com/v1beta/models"
+        )
+      );
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get("authorization"), "Bearer ag-oauth-token");
+      assert.equal(headers.get("x-goog-api-key"), null);
+      return new Response(
+        JSON.stringify({
+          models: [{ name: "models/gemini-2.5-pro", displayName: "Gemini 2.5 Pro" }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    },
+  });
+  const defaultRes = await defaultDiscovery.discoverModels("antigravity_oauth");
+  assert.equal(defaultRes.source, "live");
+  assert.deepEqual(defaultRes.discoveredIds, ["gemini-2.5-pro"]);
+
+  const proxyDiscovery = createModelDiscoveryAdapter(
+    store,
+    {
+      antigravity_oauth: {
+        authMode: "oauth",
+        envKey: "ANTIGRAVITY_OAUTH_TOKEN",
+        baseUrl: "https://proxy.example.com/v1",
+      },
+    },
+    {
+      fetchFn: async (input, init) => {
+        assert.equal(input, "https://proxy.example.com/v1/models");
+        const headers = new Headers(init?.headers);
+        assert.equal(headers.get("authorization"), "Bearer ag-oauth-token");
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: "claude-opus-5-5-high", created: 2000 },
+              { id: "gemini-3-flash", created: 1000 },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      },
+    }
+  );
+  const proxyRes = await proxyDiscovery.discoverModels("antigravity_oauth");
+  assert.equal(proxyRes.source, "live");
+  assert.deepEqual(proxyRes.discoveredIds, [
+    "claude-opus-5-5-high",
+    "gemini-3-flash",
+  ]);
+  store.close();
+});

@@ -1,34 +1,10 @@
-"""The lounge's furniture: the sofa facing the TV, a throw pillow for it, a round floor pouf and the
-round coffee table. Modelled by this script and exported to apps/web/public/models/lounge.glb for
-apps/web/src/scene/, which places each piece on its own. The shared helpers are in aokit.py.
-
-Headless, from the repo root (`-- --shots` also writes a review sheet per piece and one of the
-lounge):
-
-    blender --background --factory-startup --python assets/scripts/build_lounge.py [-- --shots]
-
-Through the Blender MCP bridge (module globals don't survive between calls, so import it every
-time):
-
-    import sys, importlib
-    sys.path.insert(0, r"<repo>/assets/scripts")
-    import aokit, build_lounge; importlib.reload(aokit); importlib.reload(build_lounge)
-    build_lounge.main()
-
-Each piece is a root of its own, `sofa`, `pillow`, `pouf` and `coffee_table`, standing on the floor
-at the origin under its middle and facing forward (the pillow's origin is under its middle too, at
-its bottom edge). The roots' names and material names are a contract with
-apps/web/src/scene/world-builder.ts and apps/web/src/scene/models.ts.
-"""
 import bpy, bmesh, math, os, sys
 from mathutils import Euler, Matrix, Vector
 
-# Run headless, Blender doesn't put this folder on the import path.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aokit as ao
 from aokit import TAU
 
-# Preview colours only: apps/web/src/scene/ recolours materials by name.
 COLORS = {
     "Sofa": "#5b8def",
     "WoodDark": "#8a5a3b",
@@ -49,18 +25,11 @@ POUF = {"radius": 0.52, "height": 0.4}
 PILLOWS = {"x": 0.6, "z": -0.08, "tilt": 0.15}
 
 
-# Laying things out the office's way
-#
-# Every number below is in the office's axes: (x across, y up, z forward), metres, the piece's origin
-# on the floor under its middle. at() turns them into Blender's (z up, forward is -y). A turn about x
-# is the same angle in both.
-
 def at(x, y, z):
     return (x, -z, y)
 
 
 def rounded_rect(hx, hz, r, segs):
-    """A rectangle's outline [(x, z), ...] seen from above, 2hx by 2hz, its corners rounded over `r`."""
     pts = []
     for cx, cz, a0 in ((hx - r, hz - r, 0), (-(hx - r), hz - r, 90), (-(hx - r), -(hz - r), 180), (hx - r, -(hz - r), 270)):
         for i in range(segs + 1):
@@ -70,11 +39,6 @@ def rounded_rect(hx, hz, r, segs):
 
 
 def slab(bm, w, d, y0, y1, corner, edge, x=0.0, z=0.0, bottom=None, csegs=4, esegs=3, turn=None):
-    """A table top, or a cushion: `w` across and `d` deep from y0 up to y1, its corners rounded over
-    `corner` seen from above and its top edge rounded over `edge` (its bottom edge over `bottom`, the
-    same unless given). Its top and bottom are single flat faces, shaded flat, and its rounded sides
-    smooth, so the toon ramp lays one clean band over each face and its bands turn on the rims.
-    `turn` (a centre and Blender's XYZ euler) stands it up somewhere else, built round the origin."""
     eb = edge if bottom is None else bottom
     profile = [(eb * (1 - math.sin(a)), y0 + eb * (1 - math.cos(a))) for a in (math.pi / 2 * i / esegs for i in range(esegs + 1))]
     profile += [(edge * (1 - math.cos(a)), y1 - edge + edge * math.sin(a)) for a in (math.pi / 2 * i / esegs for i in range(esegs + 1))]
@@ -98,39 +62,29 @@ def slab(bm, w, d, y0, y1, corner, edge, x=0.0, z=0.0, bottom=None, csegs=4, ese
 
 
 def turned(bm, profile, x=0.0, y=0.0, z=0.0, segs=24):
-    """A lathe about the up axis, [(radius, height), ...] from the bottom, standing at (x, y, z)."""
     ao.lathe(bm, profile, center=at(x, y, z), segs=segs)
 
 
 def arc(r, cr, cy, a0, a1, n):
-    """Points [(radius, height)] round a quarter (or so) of a circle centred (cr, cy), `r` round, from
-    angle a0 to a1 (degrees, 0 pointing out, 90 up): a lathe profile's rounded rim."""
     return [(cr + r * math.cos(math.radians(a)), cy + r * math.sin(math.radians(a))) for a in
             (a0 + (a1 - a0) * i / n for i in range(n + 1))]
 
 
 def flat_faces(bm, start, threshold=0.999):
-    """Shades the faces from `start` on flat where they face straight up or down (a top, a bottom),
-    and smooth elsewhere."""
     bm.faces.ensure_lookup_table()
     bm.normal_update()
     for f in bm.faces[start:]:
         f.smooth = abs(f.normal.z) < threshold
 
 
-# Smooth shading keeps edges sharper than this crisp (a disc's rim, a foot's end).
 SHARP = math.radians(48)
 
 
 class Piece:
-    """One piece's shapes, a bmesh per material, joined into one object at the end."""
-
     def __init__(self):
         self.parts = {}
 
     def add(self, mat, build, *args, smooth=True, **kw):
-        """Adds a shape: `build(bm, *args, **kw)`. `smooth` is True, False, a test on each of its
-        faces, or None to keep what the shape set itself (a slab's flat top and bottom)."""
         bm = self.parts.setdefault(mat, bmesh.new())
         start = len(bm.faces)
         build(bm, *args, **kw)
@@ -153,29 +107,20 @@ class Piece:
         ob = ao.join(obs[0], obs[1:]) if len(obs) > 1 else obs[0]
         ob.data.set_sharp_from_angle(angle=SHARP)
         ob.name = name
-        # The mesh is named apart from its node, so the loader never has to tell them apart.
+        # Distinct mesh name prevents glTF loader collisions with the object node.
         ob.data.name = name + "_mesh"
         return ob
 
-
-# The sofa
-#
-# A plump three-seater facing forward: a cushion for each of the office's three places on a low base,
-# three back cushions tipped back a little against a back that runs the whole length, round-topped
-# arms at the ends, and little wooden feet. The back cushions stand where a sitter's back comes to,
-# so someone sitting leans into them rather than floating in front or sinking through.
 
 FEET = 0.07
 ARM_W = 0.32
 ARM_TOP = 0.74
 BACK_TOP = 0.98
 BACK_D = 0.16
-# The back cushions: how thick, how far they're tipped back, and how high they come.
 BACK_T = 0.11
 BACK_TILT = 0.05
 BACK_CUSHION_TOP = 0.93
 CUSHION_H = 0.19
-# Between the arms, where the cushions go.
 INNER = SOFA["length"] - 2 * ARM_W
 
 
@@ -185,11 +130,8 @@ def sofa():
     base_top = SEAT_TOP - CUSHION_H + 0.01
 
     def frame(bm):
-        # The base the seat cushions sit on, tucked between the arms.
         slab(bm, INNER + 0.1, D - 0.06, FEET, base_top, corner=0.06, edge=0.04, bottom=0.03, z=0.0, csegs=2, esegs=2)
-        # The back, the whole length behind the arms and the cushions, round along its top.
         slab(bm, L, BACK_D, FEET, BACK_TOP, corner=0.06, edge=BACK_D / 2 - 0.002, bottom=0.03, z=-D / 2 + BACK_D / 2, csegs=3, esegs=4)
-        # The arms, rolled over along their tops.
         for sx in (-1, 1):
             slab(bm, ARM_W, D - BACK_D + 0.04, FEET, ARM_TOP, corner=0.1, edge=0.12, bottom=0.03,
                  x=sx * (L / 2 - ARM_W / 2), z=(BACK_D - 0.04) / 2, csegs=3, esegs=4)
@@ -197,19 +139,15 @@ def sofa():
     def cushions(bm):
         w = INNER / 3
         back_front = -D / 2 + BACK_D
-        # A back cushion stands on the seat cushions, its top leaning on the back.
         bottom, h, t = SEAT_TOP - 0.03, BACK_CUSHION_TOP - (SEAT_TOP - 0.03), BACK_T
         mid_z = back_front + t / 2 * math.cos(BACK_TILT) + h / 2 * math.sin(BACK_TILT)
         for i in (-1, 0, 1):
-            # A seat cushion from the back to a touch proud of the base's front.
             slab(bm, w - 0.012, D / 2 - back_front - 0.01, SEAT_TOP - CUSHION_H, SEAT_TOP, corner=0.1, edge=0.07,
                  bottom=0.04, x=i * w, z=(back_front + D / 2) / 2, csegs=3, esegs=3)
-            # Built lying face up and stood on end, tipped back.
             slab(bm, w - 0.03, h, -t / 2, t / 2, corner=0.1, edge=0.06, bottom=0.04, csegs=3, esegs=3,
                  turn=((i * w, bottom + h / 2, mid_z), (math.pi / 2 - BACK_TILT, 0, 0)))
 
     def feet(bm):
-        # Little turned feet, tapering to the floor, under the arms' corners and the middle.
         profile = [(0.0, 0.0), (0.03, 0.0), (0.034, 0.006), (0.042, FEET), (0.0, FEET)]
         for x in (-(L / 2 - 0.14), 0.0, L / 2 - 0.14):
             for z in (-D / 2 + 0.1, D / 2 - 0.1):
@@ -221,12 +159,6 @@ def sofa():
     return s.finish("sofa")
 
 
-# The pillow
-#
-# A square throw pillow standing up, its face forward: plump in the middle and thin at its seam, its
-# sides drawn in and its corners poking out the way a stuffed pillow's do. A seam band runs round its
-# edge, so even edge-on it has a rim for the outline, not a paper-thin one.
-
 PILLOW = {"w": 0.46, "h": 0.44, "t": 0.17}
 
 
@@ -237,7 +169,6 @@ def pillow():
     seam = 0.025
 
     def point(u, v, side):
-        # The outline, drawn in along each side's middle and full out at the corners.
         x = u * W / 2 * (1 - 0.09 * (1 - v * v))
         y = H / 2 + v * H / 2 * (1 - 0.09 * (1 - u * u))
         puff = math.sqrt(max(0.0, (1 - u * u) * (1 - v * v)))
@@ -253,7 +184,6 @@ def pillow():
             for j in range(n):
                 quad = (g[i][j], g[i + 1][j], g[i + 1][j + 1], g[i][j + 1])
                 bm.faces.new(quad if side == 1 else quad[::-1])
-    # The edges of the two sides go round in step; the band joins them.
     def ring(g):
         return [g[i][0] for i in range(n)] + [g[n][j] for j in range(n)] + [g[i][n] for i in range(n, 0, -1)] + [g[0][j] for j in range(n, 0, -1)]
 
@@ -268,21 +198,11 @@ def pillow():
     return ob
 
 
-# The pouf
-#
-# A round floor pouf, soft as a marshmallow: a squat drum bulging round its middle, its bottom edge
-# rounded under and its top edge rolled well over (so a sitter's legs come out over the front of it),
-# piping round its widest, where its top is sewn to its bottom, and a button pulled into the middle of
-# its flat top. It's round and plain on purpose: puffs gathered round its sides made the toon ramp's
-# edge zigzag across them.
-
 def pouf():
     R, H = POUF["radius"], POUF["height"]
     s = Piece()
     rim, under = 0.14, 0.08
     seam = 0.2
-    # Up from the floor, round under the bottom edge, out over the bulge, and in over the rolled top
-    # edge onto the flat top, then down into the dimple the button sits in.
     profile = [(0.0, 0.0), (R - under - 0.01, 0.0)]
     profile += arc(under, R - under - 0.01, under, -90, 0, 3)[1:]
     profile += [(R, 0.15), (R + 0.004, seam), (R + 0.002, 0.24)]
@@ -305,11 +225,6 @@ def pouf():
     s.add("Cloth", button)
     return s.finish("pouf")
 
-
-# The coffee table
-#
-# A round wooden top on a pedestal: a thick disc with a rounded edge, its surface at TABLE's height,
-# on a column that flares out to a round foot on the floor and up to a bracket under the top.
 
 def coffee_table():
     R, H = TABLE["radius"], TABLE["height"]
@@ -338,8 +253,6 @@ def coffee_table():
     return s.finish("coffee_table")
 
 
-# Build, export, review
-
 PIECES = [sofa, pillow, pouf, coffee_table]
 
 
@@ -352,14 +265,10 @@ def main(write=True):
 
 
 def placed(ob, x, y, z, turn=0.0, tilt=0.0):
-    """Puts `ob` at (x, y, z) in office axes, turned `turn` about the up axis (office's way round,
-    counter-clockwise seen from above) and tipped back by `tilt` (its top toward -z) first."""
     ob.matrix_world = Matrix.Translation(at(x, y, z)) @ Matrix.Rotation(turn, 4, 'Z') @ Matrix.Rotation(-tilt, 4, 'X')
 
 
 def only(*names, extra=None):
-    """Shows just the objects called `names` in the review renders, each at the origin unless
-    `extra` ({name: callable}) puts it somewhere."""
     def setup():
         for ob in bpy.context.scene.objects:
             if ob.type != 'MESH':
@@ -372,16 +281,11 @@ def only(*names, extra=None):
 
 
 def lounge_layout():
-    """The lounge layout seen from the room: the sofa at (10.5, 0) facing the
-    TV (+x), its pillows, the table at (13, 0) and a pouf either side, turned to the TV. Moved so the
-    table's middle is at the origin, and turned so the TV is off to -Y (the renders' front)."""
-    # The pillow's second copy, only for the renders.
     other = bpy.data.objects.get("pillow_2")
     if other is None:
         other = bpy.data.objects["pillow"].copy()
         other.name = "pillow_2"
         bpy.context.scene.collection.objects.link(other)
-    # office (x, z) -> review (x', z'): the TV's +x becomes the renders' forward (+z office axes).
     def spot(x, z):
         return (-(z - 0.0), (x - 13.0))
 
@@ -407,8 +311,7 @@ def lounge_layout():
 
 
 def review():
-    # three's toon materials draw front faces only; show the same, so a face turned the wrong way
-    # shows here as a hole rather than first in the office.
+    # Match Three.js front-face culling so inverted faces show as holes in review renders.
     bpy.context.scene.display.shading.show_backface_culling = True
     views = ("tq", "front", "side", "back")
     paths = []
@@ -416,13 +319,12 @@ def review():
         "pillow": lambda ob: placed(ob, -PILLOWS["x"], SEAT_TOP - 0.01, PILLOWS["z"], tilt=PILLOWS["tilt"]),
         "pillow_2": lambda ob: placed(ob, PILLOWS["x"], SEAT_TOP - 0.01, PILLOWS["z"], tilt=PILLOWS["tilt"]),
     })
-    lounge_layout()  # makes pillow_2
+    lounge_layout()
     paths.append(ao.sheet("lounge_sofa", [(sofa_set, v) for v in views], cell=(520, 360), target=at(0, 0.45, 0), dist=7.0))
     paths.append(ao.sheet("lounge_pillow", [(only("pillow"), v) for v in views], target=at(0, 0.22, 0), dist=1.5))
     paths.append(ao.sheet("lounge_pouf", [(only("pouf"), v) for v in views], target=at(0, 0.2, 0), dist=2.6))
     paths.append(ao.sheet("lounge_table", [(only("coffee_table"), v) for v in views], target=at(0, 0.25, 0), dist=3.6))
     paths.append(ao.sheet("lounge_room", [(lounge_layout(), v) for v in ("front", "tq")], cell=(900, 560), target=at(-1.3, 0.4, -1.0), dist=12.0))
-    # Back as exported: every piece at the origin, the review's copy gone.
     other = bpy.data.objects.get("pillow_2")
     if other is not None:
         bpy.data.objects.remove(other, do_unlink=True)

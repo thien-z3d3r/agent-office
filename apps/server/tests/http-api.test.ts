@@ -445,7 +445,7 @@ test("HTTP model catalog and override endpoints validate inputs, persist across 
       >;
     };
     assert.equal(allJson.activeProvider, "antigravity");
-    assert.equal(Object.keys(allJson.providers).length, 6);
+    assert.equal(Object.keys(allJson.providers).length, 7);
     assert.equal(allJson.providers["antigravity"]?.source, "live");
     assert.ok(
       allJson.providers["antigravity"]?.models.some(

@@ -1,36 +1,11 @@
-"""The office dog: modelled, rigged and animated by this script from
-the presets in dog_breeds.py, and exported to apps/web/public/models/dog-<breed>.glb
-for apps/web/src/scene/toon-actors.ts. The shared helpers are in aokit.py.
-
-Headless, from the repo root (defaults to `corgi`; pass `--all` for all breeds or
-`--breed <name>` for a specific breed, and `--shots` for review sheets):
-
-    blender --background --factory-startup --python assets/scripts/build_dog.py [-- --shots] [--breed <name> | --all]
-
-Through the Blender MCP bridge (module globals don't survive between calls, so
-import it every time):
-
-    import sys, importlib
-    sys.path.insert(0, r"<repo>/assets/scripts")
-    import aokit, dog_breeds, build_dog
-    for m in (aokit, dog_breeds, build_dog): importlib.reload(m)
-    build_dog.main("corgi")
-
-Two runs give the same dog but not the same bytes (the exporter's triangle order
-and the last bit of a few weights vary), so export a .glb only when that breed
-changed. Bone, socket, material and clip names are a contract with
-apps/web/src/scene/toon-actors.ts, the same for every breed.
-"""
 import bpy, bmesh, math, os, sys
 from mathutils import Euler, Matrix, Vector
 
-# Run headless, Blender doesn't put this folder on the import path.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aokit as ao
 from aokit import Pose, UP, TAU, wave, ease
 from dog_breeds import BREEDS, PUP
 
-# Preview colours only (the golden coat); apps/web/src/scene/toon-actors.ts recolours by material name.
 COLORS = {
     "Fur": "#e0a458",
     "Light": "#fff1d6",
@@ -43,7 +18,6 @@ COLORS = {
     "Shine": "#ffffff",
 }
 
-# The breed being built (main() picks it).
 B = BREEDS["pup"]
 
 
@@ -52,14 +26,10 @@ def material(name):
 
 
 def left(p, sx):
-    """A point given on the left, on side `sx` (1 left, -1 right)."""
     return (sx * p[0], p[1], p[2])
 
 
 def leg(kind, sx):
-    """A leg's top joint, its middle joint, where the paw starts and the tip of the toes. The
-    middle joint sits a little off the straight line so the leg always knows which way it
-    bends: front wrists forward, back hocks backward. Shorter legs bend in proportion."""
     toe = 0.1 * B.paw_r[1] / PUP["paw_r"][1]
     if kind == "front":
         fx, fy, top, mid = B.front
@@ -77,14 +47,11 @@ def paw_centre(foot, back):
 
 
 def body_mesh():
-    """Everything that is one skin: body, neck, head, muzzle, legs, tail."""
     bm = bmesh.new()
-    # Torso: a chest, a waist, a rump.
     ao.limb(bm, *B.waist)
     ao.ellipsoid(bm, *B.chest)
     ao.ellipsoid(bm, *B.rump)
     ao.limb(bm, *B.neck, *B.neck_r)
-    # Head: round and big, puppy-like, with soft cheeks and one bean of a muzzle.
     ao.ellipsoid(bm, B.head, B.head_r)
     if B.cheeks:
         for sx in (-1, 1):
@@ -94,36 +61,31 @@ def body_mesh():
         for sx in ((-1, 1) if centre[0] else (1,)):
             ao.ellipsoid(bm, left(centre, sx), radii)
     lr = B.leg_r
-    # A thicker leg's end would poke out under its paw.
+    # Clamp ankle radius so thick legs do not poke through the paw.
     ankle = min(0.043 * lr, 0.043)
     hz, hr = B.haunch
     for sx in (-1, 1):
-        # Front legs: shoulder, wrist, then a round paw.
         top, joint, foot, _ = leg("front", sx)
         ao.limb(bm, top, joint, 0.058 * lr, 0.046 * lr)
         ao.limb(bm, joint, foot, 0.046 * lr, ankle)
         ao.ellipsoid(bm, paw_centre(foot, False), B.paw_r)
-        # Back legs: a big round haunch, then the hock and a paw.
         top, joint, foot, _ = leg("back", sx)
         ao.ellipsoid(bm, (top[0], B.back[1], hz), hr)
         ao.limb(bm, (top[0], B.back[1] + 0.01, hz - 0.04), joint, 0.06 * lr, 0.046 * lr)
         ao.limb(bm, joint, foot, 0.046 * lr, ankle)
         ao.ellipsoid(bm, paw_centre(foot, True), B.paw_r)
-    # Tail: from the root to the tip, thinning as it goes.
     for (a, ra), (b, rb) in zip(B.tail, B.tail[1:]):
         ao.limb(bm, a, b, ra, rb)
     return ao.mesh_object("Dog", bm)
 
 
 def _cond(p, key, limit):
-    """How far a point is on the wrong side of one of a patch's conditions (negative: the right side)."""
     axis, op = key[:-1], key[-1]
     v = abs(p.x) if axis == "|x|" else getattr(p, axis)
     return ((v - limit) if op == "<" else (limit - v)) * 12
 
 
 def field(patch):
-    """A patch (see dog_breeds.py) as a field: negative where it is, positive where it isn't."""
     def f(p):
         best = 1e9
         for centre, radii, conds in patch:
@@ -135,11 +97,7 @@ def field(patch):
     return f
 
 
-# Loose parts (each its own shape, skinned rigidly to one or two bones)
-
 def part(name, mat, build, groups, patches=()):
-    """A separate little mesh with one material (and `patches` of others painted on it, as
-    [(material, field)]). `groups` maps each vertex (by its position) to {bone: weight}."""
     bm = bmesh.new()
     build(bm)
     ob = ao.mesh_object(name, bm, [material(mat)])
@@ -157,15 +115,12 @@ def rigid(bone):
 
 
 def ear_frame(sx):
-    """The left or right ear's top (its base, standing up), its turn, and the way it runs."""
     turn = Euler((B.ear_tilt[0], sx * B.ear_tilt[1], 0), 'XYZ').to_matrix()
     along = turn @ Vector((0, 0, -1 if B.ear == "hang" else 1))
     return Vector(left(B.ear_top, sx)), turn, along
 
 
 def ear(bm, sx):
-    """A hanging ear is a flat teardrop from the side of the head, wider at the bottom; one that
-    stands up is a flat point facing forward, wide at the base."""
     top, turn, along = ear_frame(sx)
     hang = B.ear == "hang"
     verts = ao.limb(bm, (0, 0, 0), (0, 0, (-1 if hang else 1) * B.ear_len), *B.ear_r)
@@ -175,8 +130,6 @@ def ear(bm, sx):
 
 
 def inner_ear(sx):
-    """The lighter inside of an upright ear: the middle of its front, from just above the head up
-    to near the tip."""
     top, turn, _ = ear_frame(sx)
     back = turn.inverted()
     (r0, r1), length = B.ear_r, B.ear_len
@@ -189,7 +142,6 @@ def inner_ear(sx):
 
 
 def ear_weights(sx):
-    """The ear's own bone near the head, its tip's further out."""
     side = "L" if sx > 0 else "R"
     top, _, _ = ear_frame(sx)
     s = B.ear_len / PUP["ear_len"]
@@ -216,15 +168,12 @@ def shine(bm, sx):
 
 
 def mouth_part(off, radii):
-    """A mouth part's centre and radii, from where it is on the pup's muzzle (an offset from its
-    centre, and radii), stretched to this breed's muzzle."""
     (c, r), pup = B.muzzle, PUP["muzzle"][1]
     s = [r[i] / pup[i] for i in range(3)]
     return tuple(c[i] + off[i] * s[i] for i in range(3)), tuple(radii[i] * s[i] for i in range(3))
 
 
 def jaw_line():
-    """Where the jaw bone runs, under the muzzle, back to front."""
     return mouth_part((0, 0.065, -0.035), (0, 0, 0))[0], mouth_part((0, -0.065, -0.053), (0, 0, 0))[0]
 
 
@@ -245,7 +194,6 @@ def collar(bm):
 
 def tag(bm):
     geom = bmesh.ops.create_cone(bm, cap_ends=True, segments=16, radius1=0.026, radius2=0.026, depth=0.008)
-    # Hanging at the front of the collar, facing forward.
     m = (collar_matrix() @ Matrix.Translation((0, -(collar_radius() + 0.018), -0.03))
          @ Euler((math.pi / 2, 0, 0), 'XYZ').to_matrix().to_4x4())
     bmesh.ops.transform(bm, matrix=m, verts=geom["verts"])
@@ -260,7 +208,6 @@ def parts():
         obs.append(part(f"eye_{side}", "Ink", lambda bm, sx=sx: eye(bm, sx), rigid(f"eye_{side}")))
         obs.append(part(f"shine_{side}", "Shine", lambda bm, sx=sx: shine(bm, sx), rigid(f"eye_{side}")))
     obs.append(part("nose", "Nose", lambda bm: ao.ellipsoid(bm, *B.nose, segs=16, rings=10), rigid("head")))
-    # The mouth: a dark inside under the muzzle, a lower jaw that drops open, a tongue on it.
     obs.append(part("mouth", "Ink", lambda bm: ao.ellipsoid(bm, *mouth_part((0, 0, -0.046), (0.042, 0.068, 0.02)), segs=16, rings=8), rigid("head")))
     obs.append(part("chin", "Light", lambda bm: ao.ellipsoid(bm, *mouth_part((0, 0.005, -0.055), (0.05, 0.07, 0.026)), segs=18, rings=10), rigid("jaw")))
     obs.append(part("tongue", "Tongue", lambda bm: ao.ellipsoid(bm, *mouth_part((0, -0.02, -0.032), (0.032, 0.05, 0.011)), segs=14, rings=8), rigid("jaw")))
@@ -269,16 +216,12 @@ def parts():
     return obs
 
 
-# Skeleton
-
 def tail_joints():
-    """The tail bones' ends: every nth point of the tail, from the root to the tip."""
     n = (len(B.tail) - 1) // 3
     return [B.tail[i * n][0] for i in range(4)]
 
 
 def bones():
-    """(name, head, tail, parent, deforms the body skin)."""
     hips, spine, chest = ((0,) + tuple(p) for p in B.spine)
     neck_a, neck_b = B.neck
     tail = tail_joints()
@@ -315,15 +258,12 @@ def bones():
 
 
 def leg_reach():
-    """(leg bone, the torso bone it hangs from, fully the leg's below this height, not at all above this)"""
     return [(f"{k}_upper_{s}", torso, lo, hi)
             for k, torso, (lo, hi) in (("front", "chest", B.reach_front), ("back", "hips", B.reach_back))
             for s in ("L", "R")]
 
 
 def soften_legs(body):
-    """A leg pulls on the body only low down, fading out up the flank, so a swinging or folded leg
-    doesn't drag creases into the side; the torso bone takes what the leg lets go of."""
     groups = {g.name: g for g in body.vertex_groups}
     reach = leg_reach()
     for v in body.data.vertices:
@@ -339,8 +279,6 @@ def soften_legs(body):
 
 
 def skin(arm, body, loose):
-    """The body gets automatic (heat) weights from the bones that bend it; the loose parts come
-    with their own. Then every part joins the body, one mesh with a material per part."""
     bpy.ops.object.select_all(action='DESELECT')
     body.select_set(True)
     arm.select_set(True)
@@ -353,24 +291,17 @@ def skin(arm, body, loose):
     bpy.ops.object.mode_set(mode='WEIGHT_PAINT')
     bpy.ops.object.vertex_group_smooth(group_select_mode='ALL', factor=0.5, repeat=3)
     bpy.ops.object.mode_set(mode='OBJECT')
-    # glTF skins take four bones a vertex; trim here so Blender deforms it the same way.
+    # glTF skins support at most 4 bone influences per vertex.
     with bpy.context.temp_override(object=body, active_object=body, selected_objects=[body]):
         bpy.ops.object.vertex_group_limit_total(group_select_mode='ALL', limit=4)
         bpy.ops.object.vertex_group_normalize_all(group_select_mode='ALL', lock_active=False)
-    # Every bone counts as deforming from here on, so the exporter keeps them all (root included,
-    # though nothing is weighted to it) and leaves out only the IK targets added later.
+    # Mark all rig bones deforming so export_def_bones keeps them and omits IK targets added later.
     for b in arm.data.bones:
         b.use_deform = True
     return ao.join(body, loose)
 
 
 def sockets():
-    """Where the office hangs things on the dog: name: (bone, where).
-    - socket_head: centred over the head, 15 cm under its crown, as on the old procedural dog,
-      so the hat and antlers tuned for it sit on any breed's crown;
-    - socket_back: its torso origin, so the bat wings land just behind its shoulders;
-    - socket_nose: the middle of its nose, for Rudolph's;
-    - socket_neck: the middle of its collar, for the scarf."""
     hx, hy, hz = B.head
     chest, chest_r = B.chest
     return {
@@ -381,16 +312,8 @@ def sockets():
     }
 
 
-# Animation
-#
-# The legs are posed with IK: each paw follows a target bone (ik_front_L, ...) that the clips
-# move around, and the exporter samples the solved pose into plain keyframes. The targets
-# themselves don't deform anything and aren't exported.
-
 LEGS = [(k, s) for k in ("front", "back") for s in ("L", "R")]
 
-# Metres a second the walk and run clips carry every breed at (apps/web/src/scene/toon-actors.ts), and how much
-# of a cycle each paw is down.
 WALK_SPEED, WALK_STANCE = 0.8, 0.5
 RUN_SPEED, RUN_STANCE = 1.2, 0.36
 
@@ -416,13 +339,10 @@ def ik_setup(arm):
 
 
 def stride(speed, stance, frames):
-    """How far a paw slides back while it's down, for the clip to carry the dog at `speed`."""
     return speed * stance * frames / ao.FPS
 
 
 def step(p, kind, s, u, length, lift, stance=0.5, curl=0.6):
-    """A paw's place `u` (0..1) through its cycle: planted and sliding back for `stance`, then up,
-    toes curled, and swung forward."""
     if u < stance:
         fwd, up, flex = length / 2 - length * (u / stance), 0.0, 0.0
     else:
@@ -433,7 +353,6 @@ def step(p, kind, s, u, length, lift, stance=0.5, curl=0.6):
 
 
 def ears(p, axis, angle, tip=False, mirrored=False):
-    """Turns both ears (or their tips) as much as this breed's ears move (see dog_breeds.py)."""
     k = B.ear_tip if tip else (B.ear_x if axis == "x" else B.ear_z)
     p.both("ear_tip" if tip else "ear", axis, angle * k, mirrored=mirrored)
 
@@ -458,7 +377,6 @@ def stand(t):
 
 
 def walk(t):
-    """A trot: diagonal legs together, the body bobbing twice a stride."""
     p = Pose()
     length = stride(WALK_SPEED, WALK_STANCE, B.walk_frames)
     for kind, s, ph in (("front", "L", 0), ("back", "R", 0), ("front", "R", 0.5), ("back", "L", 0.5)):
@@ -473,7 +391,6 @@ def walk(t):
 
 
 def run(t):
-    """A gallop: back legs, then front legs, a flying moment, the back arching and stretching."""
     p = Pose()
     length = stride(RUN_SPEED, RUN_STANCE, B.run_frames)
     for kind, s, ph in (("back", "L", 0.0), ("back", "R", 0.07), ("front", "L", 0.42), ("front", "R", 0.5)):
@@ -490,7 +407,6 @@ def run(t):
 
 
 def wag(t):
-    """Happy: the whole back end wiggles with the tail, head tipped, front paws dancing."""
     p = Pose()
     tail_wag(p, t, 4, 0.75, up=0.25)
     p.turn("hips", UP, 0.13 * wave(t, 2)).turn("hips", "y", 0.05 * wave(t, 2))
@@ -505,7 +421,6 @@ def wag(t):
 
 
 def sniff(t):
-    """Nose to the floor, sweeping side to side, snuffling."""
     p = Pose()
     p.move("hips", z=-0.03).turn("hips", "x", 0.1)
     p.turn("neck", UP, 0.4 * wave(t, 1)).turn("neck", "x", 0.55)
@@ -518,8 +433,7 @@ def sniff(t):
 def sitting(p, lean):
     p.turn("hips", "x", lean).move("hips", z=-B.sit[1])
     p.turn("neck", "x", 0.25).turn("head", "x", -lean - 0.25)
-    # The hind paws stay about under the hips, so the hock folds back onto the floor behind
-    # them (a paw pulled forward folds the hock down through the floor instead).
+    # Keep hind paws under the hips so the hock folds back instead of clipping through the floor.
     for s, sx in (("L", 1), ("R", -1)):
         p.move(f"ik_back_{s}", x=sx * B.sit_back[0], y=B.sit_back[1])
 
@@ -534,7 +448,6 @@ def sit(t):
 
 
 def bark(t):
-    """Sitting up, alert, ears up, tail going: the woof itself (jaw, hop) is animated in apps/web/src/scene/toon-actors.ts."""
     p = Pose()
     sitting(p, B.bark_lean)
     p.turn("head", "x", -0.15)
@@ -562,7 +475,6 @@ def lie(t):
 
 
 def nap(t):
-    """Chin down on its paws, tail curled round, breathing slow. apps/web/src/scene/toon-actors.ts shuts the eyes."""
     p = Pose()
     lying(p)
     breathe(p, t, 1, 0.03)
@@ -572,7 +484,6 @@ def nap(t):
 
 
 def clips():
-    """name: (frames at 24 fps, pose at t in 0..1)"""
     return {
         "stand": (48, stand),
         "walk": (B.walk_frames, walk),
@@ -586,12 +497,7 @@ def clips():
     }
 
 
-# Review
-
 def floor_report(samples=None):
-    """How far each clip pushes the skin under the floor (metres, negative is under), and which
-    material dips lowest: a check to run after touching any pose. Every frame of the short clips is
-    looked at (a paw can dip between samples), 24 of the long ones."""
     arm, body = bpy.data.objects["DogRig"], bpy.data.objects["Dog"]
     cl = clips()
     out = {}
@@ -613,13 +519,11 @@ def floor_report(samples=None):
 
 
 def floor_faults(report):
-    """Clips that sink more than a centimetre into the floor, or that sit or lie on nothing."""
     down = ("sit", "bark", "lie", "nap")
     return {c: z for c, (z, _) in report.items() if z < -0.01 or (c in down and z > 0.005)}
 
 
 def sheet(name, shots, **kw):
-    """Review renders side by side: `shots` is [(clip or None for rest, t, view)]."""
     arm = bpy.data.objects["DogRig"]
     cl = clips()
     kw.setdefault("target", (0, -0.03, 0.3))
@@ -629,7 +533,6 @@ def sheet(name, shots, **kw):
 
 
 def main(breed="pup", write=True):
-    """Builds one breed (and exports it as dog-<breed>.glb)."""
     global B
     B = BREEDS[breed]
     ao.clear()
@@ -651,7 +554,6 @@ def main(breed="pup", write=True):
 
 
 def review(breed):
-    """The review sheets for one breed: its acts, then a close look at the trot and the sit for creases."""
     base = f"dog-{breed}"
     out = [sheet(base, [(None, 0, "tq"), ("walk", 0.25, "side"), ("run", 0.3, "side"), ("wag", 0.1, "front"),
                         ("sniff", 0.1, "side"), ("sit", 0, "tq"), ("lie", 0, "tq"), ("nap", 0, "tq")])]

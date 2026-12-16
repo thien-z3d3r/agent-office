@@ -3,6 +3,7 @@ import {
   ALL_PROVIDER_IDS,
   ProviderIdSchema,
   RoleModelOverridesSchema,
+  RoleRuntimeOverridesSchema,
   RuntimeKindSchema,
   type AgentRoleId,
   type ProviderId,
@@ -113,6 +114,7 @@ export async function handleProviderRoutes(args: {
         activeRuntime: snap.activeRuntime,
         activeModel: snap.activeModel ?? null,
         roleModels: snap.roleModels,
+        roleRuntimes: snap.roleRuntimes,
         configuredKeys: secrets.listConfiguredKeys(),
         jcodeAuth,
         providers: providersCfg,
@@ -143,6 +145,7 @@ export async function handleProviderRoutes(args: {
         activeRuntime: snap.activeRuntime,
         activeModel: snap.activeModel ?? null,
         roleModels: snap.roleModels,
+        roleRuntimes: snap.roleRuntimes,
         providers,
       },
       cors
@@ -298,12 +301,30 @@ export async function handleProviderRoutes(args: {
       }
       roleModels = parsedRoles.data;
     }
+    let roleRuntimes:
+      | Partial<Record<AgentRoleId, RuntimeKind | null>>
+      | undefined;
+    if (body["roleRuntimes"] !== undefined) {
+      if (!isPlainObject(body["roleRuntimes"])) {
+        sendJson(req, res, 400, { error: "Invalid roleRuntimes map" }, cors);
+        return true;
+      }
+      const parsedRuntimes = RoleRuntimeOverridesSchema.safeParse(
+        body["roleRuntimes"]
+      );
+      if (!parsedRuntimes.success) {
+        sendJson(req, res, 400, { error: "Invalid roleRuntimes map" }, cors);
+        return true;
+      }
+      roleRuntimes = parsedRuntimes.data;
+    }
     try {
       const event = orchestrator.setActiveProvider(
         parsedProvider.data,
         runtime,
         model,
-        roleModels
+        roleModels,
+        roleRuntimes
       );
       sendJson(req, res, 200, { ok: true, event }, cors);
     } catch (err) {
@@ -357,6 +378,36 @@ export async function handleProviderRoutes(args: {
       roleModels = parsedRoles.data;
     }
 
+    let roleRuntimes:
+      | Partial<Record<AgentRoleId, RuntimeKind | null>>
+      | undefined;
+    if (body["roleRuntimes"] !== undefined) {
+      if (!isPlainObject(body["roleRuntimes"])) {
+        sendJson(
+          req,
+          res,
+          400,
+          { error: "Invalid roleRuntimes override map" },
+          cors
+        );
+        return true;
+      }
+      const parsedRuntimes = RoleRuntimeOverridesSchema.safeParse(
+        body["roleRuntimes"]
+      );
+      if (!parsedRuntimes.success) {
+        sendJson(
+          req,
+          res,
+          400,
+          { error: "Invalid roleRuntimes override map" },
+          cors
+        );
+        return true;
+      }
+      roleRuntimes = parsedRuntimes.data;
+    }
+
     let resetRoles: boolean | undefined;
     if (body["resetRoles"] !== undefined) {
       if (typeof body["resetRoles"] !== "boolean") {
@@ -370,6 +421,7 @@ export async function handleProviderRoutes(args: {
       const event = orchestrator.setModelConfig({
         model,
         roleModels,
+        roleRuntimes,
         resetRoles,
       });
       const snap = orchestrator.getSnapshot();
@@ -383,6 +435,7 @@ export async function handleProviderRoutes(args: {
           activeRuntime: snap.activeRuntime,
           activeModel: snap.activeModel ?? null,
           roleModels: snap.roleModels,
+          roleRuntimes: snap.roleRuntimes,
           event,
         },
         cors

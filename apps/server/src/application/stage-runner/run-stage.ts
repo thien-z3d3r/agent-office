@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import {
   resolveModelForRole,
+  resolveRuntimeForRole,
   type AgentEvent,
   type AgentRoleId,
   type RuntimeKind,
@@ -42,7 +43,13 @@ export async function runRoleStage(
     roleModels: snapshot.roleModels,
   });
   const runtimeKind: RuntimeKind =
-    args.mode === "scripted" ? "scripted" : snapshot.activeRuntime;
+    args.mode === "scripted"
+      ? "scripted"
+      : resolveRuntimeForRole({
+          roleId: args.roleId,
+          activeRuntime: snapshot.activeRuntime,
+          roleRuntimes: snapshot.roleRuntimes,
+        });
 
   const escalatePreRun = (reason: string): Ticket => {
     ctx.emit({
@@ -82,7 +89,7 @@ export async function runRoleStage(
     }
     if (runtimeKind === "scripted") {
       return escalatePreRun(
-        `Cannot run live ticket for "${activeProvider}" while activeRuntime is "scripted". Select "jcode" or "ai-sdk" in Providers & OAuth Settings.`
+        `Cannot run live ticket for "${activeProvider}" while activeRuntime is "scripted". Select "default-harness", "jcode", or "ai-sdk" in Providers & OAuth Settings.`
       );
     }
     try {

@@ -29,6 +29,7 @@ export type AgentStatus = z.infer<typeof AgentStatusSchema>;
 
 export const ProviderIdSchema = z.enum([
   "antigravity",
+  "antigravity_oauth",
   "claude",
   "openai_oauth",
   "openai_api",
@@ -38,6 +39,7 @@ export const ProviderIdSchema = z.enum([
 export type ProviderId = z.infer<typeof ProviderIdSchema>;
 
 export const RuntimeKindSchema = z.enum([
+  "default-harness",
   "ai-sdk",
   "jcode",
   "claude-agent-sdk",
@@ -91,6 +93,40 @@ export const RoleModelMapSchema = z
   .partial()
   .strict();
 export type RoleModelMap = z.infer<typeof RoleModelMapSchema>;
+
+const RoleRuntimeOverrideValueSchema = RuntimeKindSchema.nullable();
+
+export const RoleRuntimeOverridesSchema = z
+  .object({
+    em: RoleRuntimeOverrideValueSchema,
+    pm: RoleRuntimeOverrideValueSchema,
+    tl: RoleRuntimeOverrideValueSchema,
+    fe: RoleRuntimeOverrideValueSchema,
+    be: RoleRuntimeOverrideValueSchema,
+    qa: RoleRuntimeOverrideValueSchema,
+    reviewer: RoleRuntimeOverrideValueSchema,
+    devops: RoleRuntimeOverrideValueSchema,
+  })
+  .partial()
+  .strict();
+export type RoleRuntimeOverrides = z.infer<
+  typeof RoleRuntimeOverridesSchema
+>;
+
+export const RoleRuntimeMapSchema = z
+  .object({
+    em: RuntimeKindSchema,
+    pm: RuntimeKindSchema,
+    tl: RuntimeKindSchema,
+    fe: RuntimeKindSchema,
+    be: RuntimeKindSchema,
+    qa: RuntimeKindSchema,
+    reviewer: RuntimeKindSchema,
+    devops: RuntimeKindSchema,
+  })
+  .partial()
+  .strict();
+export type RoleRuntimeMap = z.infer<typeof RoleRuntimeMapSchema>;
 
 export const ModelTierSchema = z.enum([
   "flagship",

@@ -371,28 +371,51 @@ export function createModelDiscoveryAdapter(
           filterChatFamilies: false,
           sortByCreated: true,
         });
-      } else if (provider === "gemini") {
-        const baseUrl = validateUpstreamBaseUrl(
-          cfg?.baseUrl ?? DEFAULT_GEMINI_BASE_URL
-        );
-        const headers = { "x-goog-api-key": apiKey };
-        const allPages: DiscoveredModelRaw[] = [];
-        let pageToken: string | undefined;
-        for (let page = 0; page < MAX_PAGINATION_PAGES; page++) {
-          const pageUrl = pageToken
-            ? `${baseUrl}/models?pageToken=${encodeURIComponent(pageToken)}&pageSize=100`
-            : `${baseUrl}/models`;
-          const parsedPage = parseGeminiPage(
-            await fetchJson(pageUrl, { headers, signal })
+      } else if (provider === "gemini" || provider === "antigravity_oauth") {
+        const isOAuth = provider === "antigravity_oauth";
+        const configuredBase = isOAuth
+          ? (cfg?.baseUrl ?? process.env["ANTIGRAVITY_BASE_URL"]?.trim())
+          : cfg?.baseUrl;
+        const isCustomOpenAiStyle =
+          isOAuth &&
+          Boolean(configuredBase) &&
+          !configuredBase!.includes("generativelanguage.googleapis.com");
+
+        if (isCustomOpenAiStyle) {
+          const baseUrl = validateUpstreamBaseUrl(configuredBase!);
+          const payload = await fetchJson(`${baseUrl}/models`, {
+            headers: { authorization: `Bearer ${apiKey}` },
+            signal,
+          });
+          discoveredModels = parseOpenAiStyleModels(payload, {
+            filterChatFamilies: false,
+            sortByCreated: true,
+          });
+        } else {
+          const baseUrl = validateUpstreamBaseUrl(
+            configuredBase || DEFAULT_GEMINI_BASE_URL
           );
-          allPages.push(...parsedPage.models);
-          if (parsedPage.nextPageToken) {
-            pageToken = parsedPage.nextPageToken;
-          } else {
-            break;
+          const headers: Record<string, string> = isOAuth
+            ? { authorization: `Bearer ${apiKey}` }
+            : { "x-goog-api-key": apiKey };
+          const allPages: DiscoveredModelRaw[] = [];
+          let pageToken: string | undefined;
+          for (let page = 0; page < MAX_PAGINATION_PAGES; page++) {
+            const pageUrl = pageToken
+              ? `${baseUrl}/models?pageToken=${encodeURIComponent(pageToken)}&pageSize=100`
+              : `${baseUrl}/models`;
+            const parsedPage = parseGeminiPage(
+              await fetchJson(pageUrl, { headers, signal })
+            );
+            allPages.push(...parsedPage.models);
+            if (parsedPage.nextPageToken) {
+              pageToken = parsedPage.nextPageToken;
+            } else {
+              break;
+            }
           }
+          discoveredModels = dedupeDiscoveredModels(allPages);
         }
-        discoveredModels = dedupeDiscoveredModels(allPages);
       }
 
       return {

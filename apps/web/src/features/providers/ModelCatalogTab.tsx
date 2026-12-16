@@ -4,6 +4,7 @@ import type {
   ModelCatalogEntry,
   ProviderId,
   ProviderModelCatalog,
+  RuntimeKind,
 } from "@agent-office/protocol";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
@@ -23,10 +24,12 @@ import { Cpu, RefreshCw, RotateCcw } from "lucide-react";
 import { useOfficeStore } from "../../store/office-store.ts";
 import {
   countRoleModelOverrides,
+  countRoleRuntimeOverrides,
   MODEL_ALIAS_OPTIONS,
   PROVIDER_CATALOG,
   PROVIDER_META_BY_ID,
   resolveModelForRole,
+  RUNTIME_LABELS,
 } from "../../store/provider-catalog.ts";
 
 function formatTokenHint(tokens?: number): string | null {
@@ -90,8 +93,10 @@ export const ModelCatalogTab: React.FC<ModelCatalogTabProps> = ({
   clearFeedback,
 }) => {
   const activeProvider = useOfficeStore((s) => s.snapshot.activeProvider);
+  const activeRuntime = useOfficeStore((s) => s.snapshot.activeRuntime);
   const activeModel = useOfficeStore((s) => s.snapshot.activeModel ?? null);
   const roleModels = useOfficeStore((s) => s.snapshot.roleModels);
+  const roleRuntimes = useOfficeStore((s) => s.snapshot.roleRuntimes);
   const roles = useOfficeStore((s) => s.roles);
   const catalog = useOfficeStore(
     (s) => s.modelCatalogByProvider[s.snapshot.activeProvider]
@@ -133,6 +138,8 @@ export const ModelCatalogTab: React.FC<ModelCatalogTabProps> = ({
   }, [activeProvider, fetchProviderModels]);
 
   const roleOverrideCount = countRoleModelOverrides(roleModels);
+  const roleRuntimeOverrideCount = countRoleRuntimeOverrides(roleRuntimes);
+  const totalRoleOverrideCount = roleOverrideCount + roleRuntimeOverrideCount;
 
   const providerOptions = useMemo(
     () =>
@@ -219,6 +226,29 @@ export const ModelCatalogTab: React.FC<ModelCatalogTabProps> = ({
       nextValue
         ? `${roleId.toUpperCase()} model override set to ${nextValue}.`
         : `${roleId.toUpperCase()} reset to provider default (${effectiveDefaultModel}).`
+    );
+  };
+
+  const handleRoleRuntimeChange = async (
+    roleId: AgentRoleId,
+    nextRuntime: RuntimeKind | null
+  ) => {
+    setSavingModels(true);
+    clearFeedback();
+    clearError();
+    await updateProviderModels({
+      roleRuntimes: { [roleId]: nextRuntime },
+    });
+    setSavingModels(false);
+    const apiError = useOfficeStore.getState().lastError;
+    if (apiError) {
+      onError(apiError);
+      return;
+    }
+    onSuccess(
+      nextRuntime
+        ? `${roleId.toUpperCase()} harness set to ${RUNTIME_LABELS[nextRuntime]}.`
+        : `${roleId.toUpperCase()} harness reset to active (${RUNTIME_LABELS[activeRuntime]}).`
     );
   };
 
@@ -421,13 +451,17 @@ export const ModelCatalogTab: React.FC<ModelCatalogTabProps> = ({
         <VStack gap={3}>
           <HStack gap={2} vAlign="center" hAlign="between" wrap="wrap">
             <Heading level={3}>
-              Per-Role Overrides ({roleOverrideCount}/8)
+              Per-Role Overrides ({roleOverrideCount}/8 models
+              {roleRuntimeOverrideCount > 0
+                ? `, ${roleRuntimeOverrideCount}/8 harnesses`
+                : ""}
+              )
             </Heading>
             <Button
               size="sm"
               variant="ghost"
               icon={<Icon icon={RotateCcw} />}
-              isDisabled={roleOverrideCount === 0 || savingModels}
+              isDisabled={totalRoleOverrideCount === 0 || savingModels}
               label="Reset all roles"
               onClick={() => void handleResetAllRoles()}
             />
@@ -436,6 +470,7 @@ export const ModelCatalogTab: React.FC<ModelCatalogTabProps> = ({
           <div className="modal-grid-2">
             {roles.map((role) => {
               const override = roleModels[role.id] ?? null;
+              const runtimeOverride = roleRuntimes[role.id] ?? null;
               const resolvedForRole = resolveModelForRole({
                 provider: activeProvider,
                 roleId: role.id,
@@ -489,6 +524,9 @@ export const ModelCatalogTab: React.FC<ModelCatalogTabProps> = ({
                       </Text>
                     </HStack>
                     {override && <Badge variant="orange" label="Override" />}
+                    {runtimeOverride && (
+                      <Badge variant="neutral" label="Harness" />
+                    )}
                   </HStack>
 
                   <Selector
@@ -565,6 +603,31 @@ export const ModelCatalogTab: React.FC<ModelCatalogTabProps> = ({
                   <Text type="supporting" maxLines={1}>
                     Resolved: <Code color="secondary">{resolvedForRole}</Code>
                   </Text>
+
+                  <Selector
+                    label={`Harness for ${role.id.toUpperCase()}`}
+                    isLabelHidden
+                    size="sm"
+                    width="100%"
+                    value={runtimeOverride ?? "__inherit__"}
+                    isDisabled={savingModels}
+                    options={[
+                      {
+                        value: "__inherit__",
+                        label: `Inherit harness (${activeRuntime})`,
+                      },
+                      ...activeMeta.compatibleRuntimes.map((rt) => ({
+                        value: rt,
+                        label: RUNTIME_LABELS[rt],
+                      })),
+                    ]}
+                    onChange={(val) =>
+                      void handleRoleRuntimeChange(
+                        role.id,
+                        val === "__inherit__" ? null : (val as RuntimeKind)
+                      )
+                    }
+                  />
                 </div>
               );
             })}
