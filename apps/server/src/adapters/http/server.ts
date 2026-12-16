@@ -46,6 +46,7 @@ export async function startOfficeHttpServer(args: {
   host?: string;
   port?: number;
   accessToken?: string;
+  allowUnauthenticatedRemote?: boolean;
   allowedOrigins?: readonly string[];
   modelDiscovery?: ModelDiscoveryPort;
   metadataRegistry?: ModelMetadataPort;
@@ -90,9 +91,12 @@ export async function startOfficeHttpServer(args: {
   const allowedOrigins =
     args.allowedOrigins ??
     parseAllowedOrigins(process.env["OFFICE_ALLOWED_ORIGIN"]);
+  const allowUnauthenticatedRemote =
+    args.allowUnauthenticatedRemote ??
+    process.env["OFFICE_ALLOW_UNAUTHENTICATED_REMOTE"] === "1";
   const cors: CorsContext = { host, isLoopback, allowedOrigins };
 
-  if (!isLoopback && !args.accessToken) {
+  if (!isLoopback && !args.accessToken && !allowUnauthenticatedRemote) {
     throw new Error(
       `Binding to non-loopback host "${host}" requires OFFICE_ACCESS_TOKEN to be set`
     );
@@ -121,7 +125,11 @@ export async function startOfficeHttpServer(args: {
         return;
       }
 
-      if (args.accessToken && url.pathname.startsWith("/api/")) {
+      if (
+        args.accessToken &&
+        url.pathname.startsWith("/api/") &&
+        url.pathname !== "/api/health"
+      ) {
         const auth = req.headers["authorization"];
         if (!tokensEqual(auth, `Bearer ${args.accessToken}`)) {
           sendJson(

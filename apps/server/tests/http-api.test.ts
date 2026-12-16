@@ -852,3 +852,37 @@ test("POST /api/providers/:id/models/sync and secret update broadcast live model
     sys.store.close();
   }
 });
+
+test("Remote opt-in mode allows 0.0.0.0 without token and restricts CORS to allowedOrigins", async () => {
+  const sys = createOfficeSystem({ dbPath: ":memory:", stepDelayMs: 5 });
+  const handle = await startOfficeHttpServer({
+    orchestrator: sys.orchestrator,
+    secrets: sys.store,
+    fixturesDir: path.join(rootDir, "apps/server/fixtures"),
+    host: "0.0.0.0",
+    port: 0,
+    allowUnauthenticatedRemote: true,
+    allowedOrigins: ["https://demo.vercel.app"],
+  });
+
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+    const allowedRes = await fetch(`${base}/api/health`, {
+      headers: { origin: "https://demo.vercel.app" },
+    });
+    assert.equal(allowedRes.status, 200);
+    assert.equal(
+      allowedRes.headers.get("access-control-allow-origin"),
+      "https://demo.vercel.app"
+    );
+
+    const blockedRes = await fetch(`${base}/api/health`, {
+      headers: { origin: "https://evil.vercel.app" },
+    });
+    assert.equal(blockedRes.status, 200);
+    assert.equal(blockedRes.headers.get("access-control-allow-origin"), null);
+  } finally {
+    await handle.close();
+    sys.store.close();
+  }
+});

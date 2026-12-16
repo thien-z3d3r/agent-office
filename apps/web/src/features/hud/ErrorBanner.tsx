@@ -1,6 +1,7 @@
 import React from "react";
 import { Banner } from "@astryxdesign/core/Banner";
 import { useOfficeStore } from "../../store/office-store.ts";
+import { getServerDisplayHost } from "../../store/office-transport.ts";
 
 export const ErrorBanner: React.FC = React.memo(() => {
   const connected = useOfficeStore((s) => s.connected);
@@ -13,10 +14,7 @@ export const ErrorBanner: React.FC = React.memo(() => {
     return null;
   }
 
-  const serverHost =
-    typeof window !== "undefined" && window.location.host
-      ? window.location.host
-      : "127.0.0.1:4173";
+  const serverHost = getServerDisplayHost();
 
   return (
     <div className="hud-banner-stack">
@@ -25,7 +23,7 @@ export const ErrorBanner: React.FC = React.memo(() => {
           status="warning"
           elevation="med"
           title="Offline"
-          description={`WebSocket disconnected. Reconnecting to local server at ${serverHost}...`}
+          description={`WebSocket disconnected. Reconnecting to server at ${serverHost}...`}
         />
       )}
 

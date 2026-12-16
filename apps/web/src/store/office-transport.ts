@@ -100,6 +100,23 @@ async function ensureOk(res: Response): Promise<Response> {
   return res;
 }
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "")
+  .trim()
+  .replace(/\/+$/, "");
+
+export function getServerDisplayHost(): string {
+  if (API_BASE_URL) {
+    try {
+      return new URL(API_BASE_URL).host;
+    } catch {
+      return API_BASE_URL;
+    }
+  }
+  return typeof window !== "undefined" && window.location.host
+    ? window.location.host
+    : "127.0.0.1:4173";
+}
+
 async function apiFetch(
   input: string,
   init: RequestInit = {}
@@ -109,7 +126,9 @@ async function apiFetch(
   if (token && !headers.has("authorization")) {
     headers.set("authorization", `Bearer ${token}`);
   }
-  return ensureOk(await fetch(input, { ...init, headers }));
+  const url =
+    API_BASE_URL && input.startsWith("/") ? `${API_BASE_URL}${input}` : input;
+  return ensureOk(await fetch(url, { ...init, headers }));
 }
 
 export async function fetchOfficeSettings(): Promise<OfficeSettingsResponse> {
@@ -364,7 +383,18 @@ export function connectOfficeSocket(handlers: SocketHandlers): () => void {
   let attempt = 0;
 
   const buildWsUrl = () => {
-    const base = `${protocol}//${window.location.host}/ws`;
+    let base: string;
+    if (API_BASE_URL) {
+      try {
+        const parsed = new URL(API_BASE_URL);
+        const wsProtocol = parsed.protocol === "https:" ? "wss:" : "ws:";
+        base = `${wsProtocol}//${parsed.host}/ws`;
+      } catch {
+        base = `${protocol}//${window.location.host}/ws`;
+      }
+    } else {
+      base = `${protocol}//${window.location.host}/ws`;
+    }
     const token = readAccessToken();
     return token ? `${base}?token=${encodeURIComponent(token)}` : base;
   };
