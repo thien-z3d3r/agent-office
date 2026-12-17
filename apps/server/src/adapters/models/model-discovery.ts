@@ -18,9 +18,9 @@ import { validateUpstreamBaseUrl } from "../http/http-utils.ts";
 import {
   buildAnthropicAuthHeaders,
   resolveAnthropicApiRoot,
-} from "./ai-sdk/provider-invokers.ts";
-import { buildScrubbedJcodeEnv } from "./jcode/auth-probe.ts";
-import { ensureFreshAntigravityOAuthToken } from "./oauth-sso.ts";
+} from "../runtimes/ai-sdk/provider-invokers.ts";
+import { buildScrubbedJcodeEnv } from "../runtimes/jcode/auth-probe.ts";
+import { ensureFreshAntigravityOAuthToken } from "../oauth/oauth-sso.ts";
 
 const execFileAsync = promisify(execFile);
 

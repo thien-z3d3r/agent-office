@@ -32,7 +32,7 @@ import {
 import { AiSdkRuntimeAdapter } from "./adapters/runtimes/ai-sdk/index.ts";
 import { DefaultHarnessRuntimeAdapter } from "./adapters/runtimes/default-harness/index.ts";
 import { buildDefaultHarnessSystemPrompt } from "./adapters/runtimes/default-harness/role-playbooks.ts";
-import { createModelMetadataRegistry } from "./adapters/runtimes/model-metadata-registry.ts";
+import { createModelMetadataRegistry } from "./adapters/models/model-metadata-registry.ts";
 import { startOfficeHttpServer } from "./adapters/http/server.ts";
 
 export { loadOfficeConfig };

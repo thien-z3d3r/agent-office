@@ -27,7 +27,7 @@ import type {
   SecretStorePort,
 } from "../../../ports/index.ts";
 import { probeJcodeAuthStatus } from "../../runtimes/jcode/index.ts";
-import type { OAuthSsoManager } from "../../runtimes/oauth-sso.ts";
+import type { OAuthSsoManager } from "../../oauth/oauth-sso.ts";
 import {
   HttpError,
   isPlainObject,

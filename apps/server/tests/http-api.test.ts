@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 import type { Ticket } from "@agent-office/protocol";
 import { SQLiteOfficeStore } from "../src/adapters/sqlite/sqlite-store.ts";
-import { createModelDiscoveryAdapter } from "../src/adapters/runtimes/model-discovery.ts";
+import { createModelDiscoveryAdapter } from "../src/adapters/models/model-discovery.ts";
 import { startOfficeHttpServer } from "../src/adapters/http/server.ts";
 import { OfficeOrchestrator } from "../src/application/orchestrator.ts";
 import { createOfficeSystem, loadOfficeConfig } from "../src/index.ts";

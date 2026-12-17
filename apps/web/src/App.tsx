@@ -10,7 +10,7 @@ import React, {
 import type { AgentRoleId } from "@agent-office/protocol";
 import { Theme } from "@astryxdesign/core/theme";
 import "./styles/index.css";
-import { themes, defaultThemeSlug } from "./astryx-themes.ts";
+import { themes, defaultThemeSlug } from "./themes/astryx-themes.ts";
 import { useOfficeStore } from "./store/office-store.ts";
 import type { CameraPreset, DrawerTab } from "./types/ui.ts";
 import { OfficeCanvas } from "./scene/OfficeCanvas.tsx";

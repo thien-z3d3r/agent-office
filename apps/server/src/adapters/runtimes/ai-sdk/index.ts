@@ -22,7 +22,7 @@ import type {
   WorkspacePort,
 } from "../../../ports/index.ts";
 import { resolveSafeWorktreePath } from "../../git/path-guard.ts";
-import { ensureFreshAntigravityOAuthToken } from "../oauth-sso.ts";
+import { ensureFreshAntigravityOAuthToken } from "../../oauth/oauth-sso.ts";
 import {
   defaultProviderInvoker,
   UpstreamModelError,

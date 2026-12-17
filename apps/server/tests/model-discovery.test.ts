@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SQLiteOfficeStore } from "../src/adapters/sqlite/sqlite-store.ts";
-import { createModelDiscoveryAdapter } from "../src/adapters/runtimes/model-discovery.ts";
+import { createModelDiscoveryAdapter } from "../src/adapters/models/model-discovery.ts";
 
 test("createModelDiscoveryAdapter caches live results, deduplicates concurrent calls, and falls back to curated on timeout/missing key", async () => {
   const store = new SQLiteOfficeStore(":memory:");
@@ -252,7 +252,7 @@ test("Model discovery supports pagination, custom baseUrl, Gemini x-goog-api-key
 
 test("ModelMetadataRegistry, live-truth merge, auto:<tier> aliases, drift detection, and ModelSyncService real-time sync", async () => {
   const { createModelMetadataRegistry } = await import(
-    "../src/adapters/runtimes/model-metadata-registry.ts"
+    "../src/adapters/models/model-metadata-registry.ts"
   );
   const { ModelSyncService } = await import(
     "../src/application/model-sync-service.ts"
@@ -451,7 +451,7 @@ test("antigravity_oauth discovers models via Bearer auth on Gemini default or Op
 
 test("ModelMetadataRegistry.listModels filters deprecated/healthcare models, sorts newest first, and ModelSyncService uses it when auth is missing", async () => {
   const { createModelMetadataRegistry } = await import(
-    "../src/adapters/runtimes/model-metadata-registry.ts"
+    "../src/adapters/models/model-metadata-registry.ts"
   );
   const { ModelSyncService } = await import(
     "../src/application/model-sync-service.ts"

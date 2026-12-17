@@ -1574,7 +1574,7 @@ test("AiSdkRuntimeAdapter enforces file_write approval gate on edit and write wh
 
 test("createOAuthSsoManager handles PKCE authorization, token exchange, refresh, and disconnect", async () => {
   const { createOAuthSsoManager, ensureFreshAntigravityOAuthToken } =
-    await import("../src/adapters/runtimes/oauth-sso.ts");
+    await import("../src/adapters/oauth/oauth-sso.ts");
   const store = new SQLiteOfficeStore(":memory:");
   store.setSecret("ANTIGRAVITY_OAUTH_CLIENT_ID", "free-student-client.apps.googleusercontent.com");
 

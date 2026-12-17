@@ -22,3 +22,5 @@ graphify-out/
 output/
 .~lock.*
 tmp/
+.gemini/
+~$*

@@ -11,8 +11,8 @@ import type {
   SecretStorePort,
 } from "../../ports/index.ts";
 import { probeJcodeAuthStatus } from "../runtimes/jcode/index.ts";
-import { createModelDiscoveryAdapter } from "../runtimes/model-discovery.ts";
-import { createOAuthSsoManager } from "../runtimes/oauth-sso.ts";
+import { createModelDiscoveryAdapter } from "../models/model-discovery.ts";
+import { createOAuthSsoManager } from "../oauth/oauth-sso.ts";
 import {
   HttpError,
   isHostHeaderValid,
