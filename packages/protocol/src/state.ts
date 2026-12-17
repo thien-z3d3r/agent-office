@@ -44,7 +44,7 @@ export interface PendingApproval {
   agentId: AgentRoleId;
   runId: string;
   ticketId: string;
-  kind: "command" | "merge" | "escalation";
+  kind: "command" | "merge" | "escalation" | "file_write";
   action: string;
   risk: "low" | "medium" | "high";
   reason: string;

@@ -19,6 +19,12 @@ import { VStack } from "@astryxdesign/core/VStack";
 import { Cpu, KeyRound, RefreshCw } from "lucide-react";
 import { useOfficeStore } from "../../store/office-store.ts";
 import {
+  disconnectOAuth,
+  fetchOAuthStatus,
+  startOAuthLogin,
+  type OAuthSsoStatus,
+} from "../../store/office-transport.ts";
+import {
   countRoleModelOverrides,
   PROVIDER_CATALOG,
   PROVIDER_META_BY_ID,
@@ -73,6 +79,8 @@ const ProvidersModalContent: React.FC<{ onClose: () => void }> = ({
   const [switchingProvider, setSwitchingProvider] = useState(false);
   const [loadingSettings, setLoadingSettings] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [oauthStatus, setOauthStatus] = useState<OAuthSsoStatus | null>(null);
+  const [oauthBusy, setOauthBusy] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
@@ -105,7 +113,9 @@ const ProvidersModalContent: React.FC<{ onClose: () => void }> = ({
     void (async () => {
       try {
         await fetchSettings();
+        const sso = await fetchOAuthStatus().catch(() => null);
         if (!cancelled) {
+          if (sso) setOauthStatus(sso);
           const apiError = useOfficeStore.getState().lastError;
           if (apiError) {
             setFeedbackError(apiError);
@@ -119,6 +129,31 @@ const ProvidersModalContent: React.FC<{ onClose: () => void }> = ({
       cancelled = true;
     };
   }, [fetchSettings, clearError, clearFeedback]);
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const payload = event.data as
+        | { type?: unknown; ok?: unknown; message?: unknown }
+        | undefined;
+      if (!payload || payload.type !== "agent-office:oauth-complete") return;
+      void (async () => {
+        await fetchSettings();
+        const sso = await fetchOAuthStatus().catch(() => null);
+        if (sso) setOauthStatus(sso);
+        if (payload.ok) {
+          handleSuccessFeedback("Signed in via OAuth SSO successfully.");
+        } else {
+          handleErrorFeedback(
+            typeof payload.message === "string"
+              ? payload.message
+              : "OAuth SSO sign-in failed."
+          );
+        }
+      })();
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [fetchSettings, handleErrorFeedback, handleSuccessFeedback]);
 
   const activeMeta = PROVIDER_META_BY_ID[activeProvider];
   const effectiveDefaultModel = resolveEffectiveDefaultModel(
@@ -266,7 +301,48 @@ const ProvidersModalContent: React.FC<{ onClose: () => void }> = ({
       ...prev,
       [keyName]: "",
     }));
+    const sso = await fetchOAuthStatus().catch(() => null);
+    if (sso) setOauthStatus(sso);
     setFeedbackSuccess(`Saved ${keyName} (encrypted in SQLite).`);
+  };
+
+  const handleOAuthSignIn = async () => {
+    setOauthBusy(true);
+    clearFeedback();
+    clearError();
+    try {
+      const { authorizeUrl } = await startOAuthLogin();
+      const popup = window.open(
+        authorizeUrl,
+        "agent-office-oauth",
+        "width=540,height=680"
+      );
+      if (!popup) {
+        setFeedbackError(
+          "Popup was blocked by your browser. Allow popups for this site and retry."
+        );
+      }
+    } catch (err) {
+      setFeedbackError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOauthBusy(false);
+    }
+  };
+
+  const handleOAuthDisconnect = async () => {
+    setOauthBusy(true);
+    clearFeedback();
+    clearError();
+    try {
+      const next = await disconnectOAuth();
+      setOauthStatus(next);
+      await fetchSettings();
+      setFeedbackSuccess("Disconnected OAuth SSO session.");
+    } catch (err) {
+      setFeedbackError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOauthBusy(false);
+    }
   };
 
   const otherJcodeProviders = JCODE_PROVIDERS.filter(
@@ -465,6 +541,171 @@ const ProvidersModalContent: React.FC<{ onClose: () => void }> = ({
                           then click Refresh Status.
                         </Text>
                       )}
+                    </VStack>
+                  ) : activeMeta.authMode === "oauth" && activeMeta.secretKey ? (
+                    <VStack gap={3}>
+                      <HStack gap={2} vAlign="center" hAlign="between" wrap="wrap">
+                        <VStack gap={1}>
+                          <Text weight="semibold">OAuth 2.0 PKCE SSO Sign-In</Text>
+                          <Text type="supporting">
+                            {oauthStatus?.hasRefreshToken
+                              ? "Auto-refresh enabled (no manual token renewal needed)."
+                              : oauthStatus?.configured
+                                ? "Free OAuth SSO configured. Click Sign in to connect."
+                                : "Set a free Google OAuth Client ID (no paid billing) or paste a manual token below."}
+                          </Text>
+                        </VStack>
+
+                        <HStack gap={2} vAlign="center">
+                          {isActiveKeySet && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              isDisabled={oauthBusy}
+                              label="Disconnect"
+                              onClick={() => void handleOAuthDisconnect()}
+                            />
+                          )}
+                          <Button
+                            variant="primary"
+                            isLoading={oauthBusy}
+                            isDisabled={!oauthStatus?.configured}
+                            label={
+                              isActiveKeySet
+                                ? "Reconnect SSO"
+                                : "Sign in with Google / SSO"
+                            }
+                            onClick={() => void handleOAuthSignIn()}
+                          />
+                        </HStack>
+                      </HStack>
+
+                      <Collapsible
+                        defaultIsOpen={!oauthStatus?.configured}
+                        trigger={
+                          <Text type="supporting" weight="semibold">
+                            Free OAuth SSO Setup (Google Client ID, no paid billing)
+                          </Text>
+                        }
+                      >
+                        <VStack gap={2} style={{ paddingTop: "var(--spacing-2)" }}>
+                          {oauthStatus?.redirectUri && (
+                            <HStack gap={2} vAlign="center" wrap="wrap">
+                              <Text type="supporting">Redirect URI:</Text>
+                              <Code>{oauthStatus.redirectUri}</Code>
+                            </HStack>
+                          )}
+
+                          <HStack gap={2} vAlign="end">
+                            <StackItem size="fill">
+                              <TextInput
+                                type="text"
+                                width="100%"
+                                label="OAuth Client ID (ANTIGRAVITY_OAUTH_CLIENT_ID)"
+                                description={
+                                  configuredKeys["ANTIGRAVITY_OAUTH_CLIENT_ID"]
+                                    ? "Encrypted Client ID saved in SQLite"
+                                    : "Free Google Cloud OAuth 2.0 Client ID (Desktop or Web App)"
+                                }
+                                value={keyDrafts["ANTIGRAVITY_OAUTH_CLIENT_ID"] ?? ""}
+                                onChange={(nextVal) =>
+                                  setKeyDrafts((prev) => ({
+                                    ...prev,
+                                    ANTIGRAVITY_OAUTH_CLIENT_ID: nextVal,
+                                  }))
+                                }
+                                placeholder="xxxx.apps.googleusercontent.com"
+                              />
+                            </StackItem>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              isLoading={savingKey === "ANTIGRAVITY_OAUTH_CLIENT_ID"}
+                              label="Save ID"
+                              onClick={() =>
+                                void handleSaveSecret("ANTIGRAVITY_OAUTH_CLIENT_ID")
+                              }
+                            />
+                          </HStack>
+
+                          <HStack gap={2} vAlign="end">
+                            <StackItem size="fill">
+                              <TextInput
+                                type="password"
+                                width="100%"
+                                label="OAuth Client Secret (optional for Web OAuth)"
+                                description={
+                                  configuredKeys["ANTIGRAVITY_OAUTH_CLIENT_SECRET"]
+                                    ? "Encrypted Client Secret saved"
+                                    : "Leave empty for PKCE public Desktop OAuth clients"
+                                }
+                                value={keyDrafts["ANTIGRAVITY_OAUTH_CLIENT_SECRET"] ?? ""}
+                                onChange={(nextVal) =>
+                                  setKeyDrafts((prev) => ({
+                                    ...prev,
+                                    ANTIGRAVITY_OAUTH_CLIENT_SECRET: nextVal,
+                                  }))
+                                }
+                                placeholder="GOCSPX-... (optional)"
+                              />
+                            </StackItem>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              isLoading={savingKey === "ANTIGRAVITY_OAUTH_CLIENT_SECRET"}
+                              label="Save Secret"
+                              onClick={() =>
+                                void handleSaveSecret("ANTIGRAVITY_OAUTH_CLIENT_SECRET")
+                              }
+                            />
+                          </HStack>
+                        </VStack>
+                      </Collapsible>
+
+                      <Collapsible
+                        defaultIsOpen={false}
+                        trigger={
+                          <Text type="supporting" weight="semibold">
+                            Manual OAuth Access Token (Advanced)
+                          </Text>
+                        }
+                      >
+                        <HStack
+                          gap={2}
+                          vAlign="end"
+                          style={{ paddingTop: "var(--spacing-2)" }}
+                        >
+                          <StackItem size="fill">
+                            <TextInput
+                              type="password"
+                              width="100%"
+                              label={activeMeta.secretLabel ?? activeMeta.secretKey}
+                              description={
+                                isActiveKeySet
+                                  ? "Encrypted token stored in local SQLite"
+                                  : "Stored encrypted in local SQLite"
+                              }
+                              value={keyDrafts[activeMeta.secretKey] ?? ""}
+                              onChange={(nextVal) =>
+                                setKeyDrafts((prev) => ({
+                                  ...prev,
+                                  [activeMeta.secretKey!]: nextVal,
+                                }))
+                              }
+                              placeholder="Paste OAuth access token..."
+                            />
+                          </StackItem>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            isLoading={savingKey === activeMeta.secretKey}
+                            label="Save Token"
+                            onClick={() =>
+                              void handleSaveSecret(activeMeta.secretKey!)
+                            }
+                          />
+                        </HStack>
+                      </Collapsible>
                     </VStack>
                   ) : activeMeta.secretKey ? (
                     <VStack gap={3}>

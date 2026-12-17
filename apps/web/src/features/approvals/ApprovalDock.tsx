@@ -82,7 +82,8 @@ export const ApprovalDock: React.FC<ApprovalDockProps> = React.memo(
                         {req.agentId.toUpperCase()}
                       </Text>
                       <Text type="supporting">
-                        {req.ticketId} · {req.kind}
+                        {req.ticketId} ·{" "}
+                        {req.kind === "file_write" ? "File Write" : req.kind}
                       </Text>
                       <Badge
                         variant={req.risk === "high" ? "error" : "warning"}

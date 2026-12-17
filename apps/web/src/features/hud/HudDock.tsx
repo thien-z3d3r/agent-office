@@ -14,6 +14,7 @@ import { DropdownMenu } from "@astryxdesign/core/DropdownMenu";
 import {
   Cpu,
   FileCode2,
+  FolderOpen,
   LayoutGrid,
   Moon,
   PanelRightClose,
@@ -45,6 +46,7 @@ export interface HudDockProps {
   onOpenDrawerTab: (tab: DrawerTab) => void;
   onOpenDispatch: () => void;
   onOpenPipeline: () => void;
+  onOpenWorkspace?: () => void;
   onOpenCommandPalette?: () => void;
 }
 
@@ -59,6 +61,7 @@ export const HudDock: React.FC<HudDockProps> = React.memo(
     onOpenDrawerTab,
     onOpenDispatch,
     onOpenPipeline,
+    onOpenWorkspace,
     onOpenCommandPalette,
   }) => {
     const activeProvider = useOfficeStore((s) => s.snapshot.activeProvider);
@@ -252,6 +255,17 @@ export const HudDock: React.FC<HudDockProps> = React.memo(
               </span>
             }
             onClick={onOpenCommandPalette}
+          />
+        )}
+
+        {onOpenWorkspace && (
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<Icon icon={FolderOpen} />}
+            label="Files"
+            tooltip="Open local workspace & file permissions"
+            onClick={onOpenWorkspace}
           />
         )}
 

@@ -943,3 +943,136 @@ test("POST /api/settings/secrets validates and stores ANTHROPIC_BASE_URL and all
     sys.store.close();
   }
 });
+
+test("Workspace routes grant local folder access, read files safely, reject traversal, and block remote folder select", async () => {
+  const tmpProject = fs.mkdtempSync(path.join(os.tmpdir(), "ao-ws-local-"));
+  fs.writeFileSync(path.join(tmpProject, "README.md"), "# Local Project\n", "utf8");
+  fs.mkdirSync(path.join(tmpProject, "src"));
+  fs.writeFileSync(path.join(tmpProject, "src", "app.ts"), "export const x = 1;\n", "utf8");
+
+  const sys = createOfficeSystem({ dbPath: ":memory:", stepDelayMs: 5 });
+  const handle = await startOfficeHttpServer({
+    orchestrator: sys.orchestrator,
+    secrets: sys.store,
+    fixturesDir: path.join(rootDir, "apps/server/fixtures"),
+    host: "127.0.0.1",
+    port: 0,
+  });
+
+  const remoteSys = createOfficeSystem({ dbPath: ":memory:", stepDelayMs: 5 });
+  const remoteHandle = await startOfficeHttpServer({
+    orchestrator: remoteSys.orchestrator,
+    secrets: remoteSys.store,
+    fixturesDir: path.join(rootDir, "apps/server/fixtures"),
+    host: "0.0.0.0",
+    port: 0,
+    allowUnauthenticatedRemote: true,
+    allowedOrigins: ["https://demo.vercel.app"],
+  });
+
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+    const missingRes = await fetch(`${base}/api/workspace/select`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: path.join(tmpProject, "does-not-exist") }),
+    });
+    assert.equal(missingRes.status, 400);
+
+    const selectRes = await fetch(`${base}/api/workspace/select`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: tmpProject }),
+    });
+    assert.equal(selectRes.status, 200);
+    const selectJson = (await selectRes.json()) as {
+      workspace: { root: string; fileApprovalMode: string; isLocalMode: boolean };
+    };
+    assert.equal(selectJson.workspace.root, fs.realpathSync(tmpProject));
+    assert.equal(selectJson.workspace.fileApprovalMode, "ask");
+    assert.equal(selectJson.workspace.isLocalMode, true);
+
+    const listRes = await fetch(`${base}/api/workspace/files?dir=.`);
+    assert.equal(listRes.status, 200);
+    const listJson = (await listRes.json()) as {
+      entries: Array<{ name: string; kind: string }>;
+    };
+    assert.equal(listJson.entries[0]?.name, "src");
+    assert.equal(listJson.entries[1]?.name, "README.md");
+
+    const fileRes = await fetch(`${base}/api/workspace/file?path=${encodeURIComponent("src/app.ts")}`);
+    assert.equal(fileRes.status, 200);
+    const fileJson = (await fileRes.json()) as { content: string };
+    assert.equal(fileJson.content, "export const x = 1;\n");
+
+    const traversalRes = await fetch(
+      `${base}/api/workspace/file?path=${encodeURIComponent("../../package.json")}`
+    );
+    assert.equal(traversalRes.status, 403);
+
+    const modeRes = await fetch(`${base}/api/workspace/mode`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ fileApprovalMode: "auto" }),
+    });
+    assert.equal(modeRes.status, 200);
+    assert.equal(sys.workspace.getFileApprovalMode(), "auto");
+
+    const remoteSelect = await fetch(`http://127.0.0.1:${remoteHandle.port}/api/workspace/select`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: tmpProject }),
+    });
+    assert.equal(remoteSelect.status, 403);
+  } finally {
+    await remoteHandle.close();
+    await handle.close();
+    remoteSys.store.close();
+    sys.store.close();
+    fs.rmSync(tmpProject, { recursive: true, force: true });
+  }
+});
+
+test("OAuth SSO endpoints expose status, start PKCE URL, reject invalid callback state, and disconnect", async () => {
+  const sys = createOfficeSystem({ dbPath: ":memory:", stepDelayMs: 5 });
+  const handle = await startOfficeHttpServer({
+    orchestrator: sys.orchestrator,
+    secrets: sys.store,
+    fixturesDir: path.join(rootDir, "apps/server/fixtures"),
+    host: "127.0.0.1",
+    port: 0,
+  });
+
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+    const unconfStatus = await (await fetch(`${base}/api/auth/oauth/status`)).json() as {
+      configured: boolean;
+      connected: boolean;
+    };
+    assert.equal(unconfStatus.configured, false);
+
+    await fetch(`${base}/api/settings/secrets`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        keyName: "ANTIGRAVITY_OAUTH_CLIENT_ID",
+        value: "student-sso-id.apps.googleusercontent.com",
+      }),
+    });
+
+    const startRes = await fetch(`${base}/api/auth/oauth/start`, { method: "POST" });
+    assert.equal(startRes.status, 200);
+    const startJson = (await startRes.json()) as { authorizeUrl: string; state: string };
+    assert.ok(startJson.authorizeUrl.includes("code_challenge="));
+    assert.ok(startJson.state.length > 10);
+
+    const badCallback = await fetch(`${base}/api/auth/oauth/callback?code=abc&state=invalid-state`);
+    assert.equal(badCallback.status, 400);
+
+    const disconnectRes = await fetch(`${base}/api/auth/oauth/disconnect`, { method: "POST" });
+    assert.equal(disconnectRes.status, 200);
+  } finally {
+    await handle.close();
+    sys.store.close();
+  }
+});

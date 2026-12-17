@@ -183,6 +183,124 @@ export async function postSecretKey(keyName: string, value: string): Promise<voi
   });
 }
 
+export interface WorkspaceInfo {
+  root: string;
+  isGitRepo: boolean;
+  isLocalMode: boolean;
+  fileApprovalMode: "ask" | "auto";
+  allowedRoots: string[];
+}
+
+export interface WorkspaceEntry {
+  name: string;
+  path: string;
+  kind: "dir" | "file";
+  size?: number;
+}
+
+export interface WorkspaceFilesResponse {
+  root: string;
+  dir: string;
+  entries: WorkspaceEntry[];
+}
+
+export interface WorkspaceFileResponse {
+  path: string;
+  size: number;
+  truncated: boolean;
+  content: string;
+}
+
+export interface OAuthSsoStatus {
+  configured: boolean;
+  connected: boolean;
+  hasRefreshToken: boolean;
+  expiresAt: number | null;
+  redirectUri: string;
+  authUrl: string;
+}
+
+export async function fetchWorkspaceInfo(): Promise<WorkspaceInfo> {
+  const res = await apiFetch("/api/workspace");
+  return (await res.json()) as WorkspaceInfo;
+}
+
+export async function selectWorkspaceFolder(
+  folderPath: string,
+  fileApprovalMode?: "ask" | "auto"
+): Promise<WorkspaceInfo> {
+  const res = await apiFetch("/api/workspace/select", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path: folderPath, fileApprovalMode }),
+  });
+  const data = (await res.json()) as { workspace: WorkspaceInfo };
+  return data.workspace;
+}
+
+export async function pickWorkspaceFolder(): Promise<
+  { cancelled: true } | { cancelled: false; workspace: WorkspaceInfo }
+> {
+  const res = await apiFetch("/api/workspace/pick-folder", { method: "POST" });
+  return (await res.json()) as
+    | { cancelled: true }
+    | { cancelled: false; workspace: WorkspaceInfo };
+}
+
+export async function setWorkspaceApprovalMode(
+  fileApprovalMode: "ask" | "auto"
+): Promise<"ask" | "auto"> {
+  const res = await apiFetch("/api/workspace/mode", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ fileApprovalMode }),
+  });
+  const data = (await res.json()) as { fileApprovalMode: "ask" | "auto" };
+  return data.fileApprovalMode;
+}
+
+export async function listWorkspaceFiles(
+  dir: string = "."
+): Promise<WorkspaceFilesResponse> {
+  const res = await apiFetch(
+    `/api/workspace/files?dir=${encodeURIComponent(dir || ".")}`
+  );
+  return (await res.json()) as WorkspaceFilesResponse;
+}
+
+export async function readWorkspaceFile(
+  filePath: string
+): Promise<WorkspaceFileResponse> {
+  const res = await apiFetch(
+    `/api/workspace/file?path=${encodeURIComponent(filePath)}`
+  );
+  return (await res.json()) as WorkspaceFileResponse;
+}
+
+export async function fetchOAuthStatus(): Promise<OAuthSsoStatus> {
+  const res = await apiFetch("/api/auth/oauth/status");
+  return (await res.json()) as OAuthSsoStatus;
+}
+
+export async function startOAuthLogin(): Promise<{
+  authorizeUrl: string;
+  state: string;
+  redirectUri: string;
+}> {
+  const res = await apiFetch("/api/auth/oauth/start", { method: "POST" });
+  return (await res.json()) as {
+    authorizeUrl: string;
+    state: string;
+    redirectUri: string;
+  };
+}
+
+export async function disconnectOAuth(): Promise<OAuthSsoStatus> {
+  const res = await apiFetch("/api/auth/oauth/disconnect", { method: "POST" });
+  const data = (await res.json()) as { status: OAuthSsoStatus };
+  return data.status;
+}
+
 export async function postTicket(input: SubmitTicketInput): Promise<string | null> {
   const res = await apiFetch("/api/tickets", {
     method: "POST",

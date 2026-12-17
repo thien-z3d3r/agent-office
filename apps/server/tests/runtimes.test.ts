@@ -1476,3 +1476,166 @@ test("resolveAnthropicApiRoot, buildAnthropicAuthHeaders, and AiSdkRuntimeAdapte
   assert.equal(capturedBaseUrl, "https://proxy.example.com");
   store.close();
 });
+
+test("AiSdkRuntimeAdapter enforces file_write approval gate on edit and write when fileApprovalMode is ask", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ao-file-gate-"));
+  const targetFile = path.join(tmpDir, "notes.txt");
+  fs.writeFileSync(targetFile, "initial", "utf8");
+
+  const store = new SQLiteOfficeStore(":memory:");
+  store.setSecret("OPENAI_API_KEY", "sk-test-gate");
+
+  const approvalCalls: Array<{ kind: string; action: string }> = [];
+  let approveNext = false;
+  let turn = 0;
+
+  const adapter = new AiSdkRuntimeAdapter(
+    store,
+    {
+      ...createMemoryWorkspace(tmpDir),
+      getFileApprovalMode: () => "ask",
+    },
+    async () => {
+      turn++;
+      if (turn === 1) {
+        return {
+          text: "",
+          toolCalls: [
+            {
+              id: "c-edit",
+              tool: "edit",
+              args: { path: "notes.txt", old_string: "initial", new_string: "updated" },
+            },
+            {
+              id: "c-write",
+              tool: "write",
+              args: { path: "new.txt", content: "hello" },
+            },
+          ],
+          inTok: 5,
+          outTok: 5,
+          costUsd: 0,
+        };
+      }
+      return { text: "done", inTok: 5, outTok: 5, costUsd: 0 };
+    },
+    3
+  );
+
+  try {
+    const denyEvents: AgentEvent[] = [];
+    for await (const ev of adapter.run({
+      runId: "r-deny",
+      ticket: sampleTicket,
+      role: beRole,
+      provider: "openai_api",
+      model: "gpt-6.2-sol",
+      prompt: "Edit files",
+      worktreePath: tmpDir,
+      signal: new AbortController().signal,
+      requestApproval: async (req) => {
+        approvalCalls.push({ kind: req.kind, action: req.action });
+        return approveNext;
+      },
+    })) {
+      denyEvents.push(ev);
+    }
+
+    assert.deepEqual(
+      approvalCalls.map((c) => c.kind),
+      ["file_write", "file_write"]
+    );
+    assert.equal(fs.readFileSync(targetFile, "utf8"), "initial");
+    assert.equal(fs.existsSync(path.join(tmpDir, "new.txt")), false);
+
+    turn = 0;
+    approveNext = true;
+    for await (const _ev of adapter.run({
+      runId: "r-allow",
+      ticket: sampleTicket,
+      role: beRole,
+      provider: "openai_api",
+      model: "gpt-6.2-sol",
+      prompt: "Edit files",
+      worktreePath: tmpDir,
+      signal: new AbortController().signal,
+      requestApproval: async () => approveNext,
+    })) {
+      // Drain events.
+    }
+
+    assert.equal(fs.readFileSync(targetFile, "utf8"), "updated");
+    assert.equal(fs.readFileSync(path.join(tmpDir, "new.txt"), "utf8"), "hello");
+  } finally {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("createOAuthSsoManager handles PKCE authorization, token exchange, refresh, and disconnect", async () => {
+  const { createOAuthSsoManager, ensureFreshAntigravityOAuthToken } =
+    await import("../src/adapters/runtimes/oauth-sso.ts");
+  const store = new SQLiteOfficeStore(":memory:");
+  store.setSecret("ANTIGRAVITY_OAUTH_CLIENT_ID", "free-student-client.apps.googleusercontent.com");
+
+  let now = 1_700_000_000_000;
+  let tokenGrantSeen = "";
+  const mgr = createOAuthSsoManager(store, {
+    nowFn: () => now,
+    fetchFn: async (_url, init) => {
+      const body = String(init?.body ?? "");
+      tokenGrantSeen = body;
+      if (body.includes("grant_type=authorization_code")) {
+        return new Response(
+          JSON.stringify({
+            access_token: "oauth-acc-1",
+            refresh_token: "oauth-ref-1",
+            expires_in: 120,
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          access_token: "oauth-acc-refreshed",
+          expires_in: 3600,
+        }),
+        { status: 200 }
+      );
+    },
+  });
+
+  const started = mgr.startAuthorization("http://127.0.0.1:4173/api/auth/oauth/callback");
+  const parsedAuth = new URL(started.authorizeUrl);
+  assert.equal(parsedAuth.searchParams.get("code_challenge_method"), "S256");
+  assert.equal(parsedAuth.searchParams.get("client_id"), "free-student-client.apps.googleusercontent.com");
+
+  await mgr.handleCallback("auth-code-123", started.state);
+  assert.ok(tokenGrantSeen.includes("code_verifier="));
+  assert.equal(store.getSecret("ANTIGRAVITY_OAUTH_TOKEN"), "oauth-acc-1");
+  assert.equal(store.getSecret("ANTIGRAVITY_OAUTH_REFRESH_TOKEN"), "oauth-ref-1");
+
+  const validTok = await ensureFreshAntigravityOAuthToken(store, {
+    nowFn: () => now + 10_000,
+    fetchFn: async () => {
+      throw new Error("Should not refresh before leeway");
+    },
+  });
+  assert.equal(validTok, "oauth-acc-1");
+
+  const refreshed = await ensureFreshAntigravityOAuthToken(store, {
+    nowFn: () => now + 90_000,
+    fetchFn: async (_url, init) => {
+      assert.ok(String(init?.body ?? "").includes("grant_type=refresh_token"));
+      return new Response(
+        JSON.stringify({ access_token: "oauth-acc-refreshed", expires_in: 3600 }),
+        { status: 200 }
+      );
+    },
+  });
+  assert.equal(refreshed, "oauth-acc-refreshed");
+
+  mgr.disconnect();
+  assert.equal(mgr.getStatus("http://127.0.0.1:4173/api/auth/oauth/callback").connected, false);
+  store.close();
+});

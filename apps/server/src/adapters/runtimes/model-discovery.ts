@@ -20,6 +20,7 @@ import {
   resolveAnthropicApiRoot,
 } from "./ai-sdk/provider-invokers.ts";
 import { buildScrubbedJcodeEnv } from "./jcode/auth-probe.ts";
+import { ensureFreshAntigravityOAuthToken } from "./oauth-sso.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -302,7 +303,10 @@ export function createModelDiscoveryAdapter(
         };
       }
 
-      const apiKey = secrets.getSecret(meta.envKey)?.trim();
+      const apiKey =
+        provider === "antigravity_oauth"
+          ? (await ensureFreshAntigravityOAuthToken(secrets))?.trim()
+          : secrets.getSecret(meta.envKey)?.trim();
       if (!apiKey) {
         return {
           source: "curated",

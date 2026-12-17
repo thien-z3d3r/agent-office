@@ -246,6 +246,10 @@ export class OfficeOrchestrator {
     return this.obsidian;
   }
 
+  getWorkspace(): WorkspacePort {
+    return this.workspace;
+  }
+
   private async acquireConcurrencySlot(signal: AbortSignal): Promise<boolean> {
     if (signal.aborted) return false;
     const limit = Math.max(1, this.config.limits.concurrency.total);

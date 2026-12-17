@@ -12,6 +12,7 @@ import type {
 } from "../../ports/index.ts";
 import { probeJcodeAuthStatus } from "../runtimes/jcode/index.ts";
 import { createModelDiscoveryAdapter } from "../runtimes/model-discovery.ts";
+import { createOAuthSsoManager } from "../runtimes/oauth-sso.ts";
 import {
   HttpError,
   isHostHeaderValid,
@@ -26,6 +27,7 @@ import { handleObsidianRoutes } from "./routes/obsidian.ts";
 import { handleProviderRoutes } from "./routes/providers.ts";
 import { handleSystemRoutes } from "./routes/system.ts";
 import { handleTicketRoutes } from "./routes/tickets.ts";
+import { handleWorkspaceRoutes } from "./routes/workspace.ts";
 import { tryServeStaticFile } from "./static-files.ts";
 import { attachWebSocketHub, type WebSocketHubHandle } from "./ws-hub.ts";
 
@@ -59,6 +61,7 @@ export async function startOfficeHttpServer(args: {
   const modelDiscovery =
     args.modelDiscovery ??
     createModelDiscoveryAdapter(secrets, orchestrator.getConfig().providers);
+  const oauthSso = createOAuthSsoManager(secrets);
   let wsHub: WebSocketHubHandle | null = null;
   const configuredJcodeBin =
     orchestrator.getConfig().providers.antigravity?.binary ??
@@ -128,7 +131,8 @@ export async function startOfficeHttpServer(args: {
       if (
         args.accessToken &&
         url.pathname.startsWith("/api/") &&
-        url.pathname !== "/api/health"
+        url.pathname !== "/api/health" &&
+        url.pathname !== "/api/auth/oauth/callback"
       ) {
         const auth = req.headers["authorization"];
         if (!tokensEqual(auth, `Bearer ${args.accessToken}`)) {
@@ -164,6 +168,20 @@ export async function startOfficeHttpServer(args: {
           secrets,
           modelDiscovery,
           modelSync,
+          oauthSso,
+          cors,
+        })
+      ) {
+        return;
+      }
+      if (
+        await handleWorkspaceRoutes({
+          req,
+          res,
+          url,
+          workspace: orchestrator.getWorkspace(),
+          isLoopback,
+          hasAccessToken: Boolean(args.accessToken),
           cors,
         })
       ) {

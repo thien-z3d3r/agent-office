@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -151,8 +151,12 @@ function resolveShellInvocation(command: string): { file: string; args: string[]
 }
 
 export class GitWorktreeAdapter implements WorkspacePort {
-  private readonly targetRepoPath: string;
+  private targetRepoPath: string;
   private readonly worktreesRootPath: string;
+  private readonly allowedRoots = new Set<string>();
+  private fileApprovalMode: "ask" | "auto" = "auto";
+  private directLocalMode = false;
+  private isGitRepoFlag = true;
   private readonly readyWorktrees = new Map<
     string,
     { worktreePath: string; branch: string }
@@ -168,6 +172,81 @@ export class GitWorktreeAdapter implements WorkspacePort {
   constructor(targetRepoPath: string, worktreesRootPath: string) {
     this.targetRepoPath = path.resolve(targetRepoPath);
     this.worktreesRootPath = path.resolve(worktreesRootPath);
+    this.allowedRoots.add(this.targetRepoPath);
+  }
+
+  getWorkspaceRoot(): string {
+    return this.targetRepoPath;
+  }
+
+  getAllowedRoots(): string[] {
+    return Array.from(this.allowedRoots);
+  }
+
+  isGitWorkspace(): boolean {
+    return this.isGitRepoFlag;
+  }
+
+  getFileApprovalMode(): "ask" | "auto" {
+    return this.fileApprovalMode;
+  }
+
+  setFileApprovalMode(mode: "ask" | "auto"): void {
+    this.fileApprovalMode = mode;
+  }
+
+  setWorkspaceRoot(dirPath: string): {
+    root: string;
+    isGitRepo: boolean;
+    allowedRoots: string[];
+  } {
+    const trimmed = dirPath.trim();
+    if (!trimmed) {
+      throw new Error("Workspace directory path cannot be empty");
+    }
+    const candidate = path.resolve(trimmed);
+    let resolved: string;
+    try {
+      resolved = fs.realpathSync(candidate);
+      if (!fs.statSync(resolved).isDirectory()) {
+        throw new Error(`"${resolved}" is not a directory`);
+      }
+    } catch (err) {
+      throw new Error(
+        err instanceof Error
+          ? err.message
+          : `Directory not accessible: ${candidate}`
+      );
+    }
+
+    let isGitRepo = false;
+    try {
+      const stdout = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+        cwd: resolved,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const top = fs.realpathSync(path.resolve(stdout.trim()));
+      isGitRepo = top === resolved;
+    } catch {
+      isGitRepo = false;
+    }
+
+    this.targetRepoPath = resolved;
+    this.allowedRoots.add(resolved);
+    this.isGitRepoFlag = isGitRepo;
+    this.directLocalMode = !isGitRepo;
+    this.readyWorktrees.clear();
+    this.inFlightWorktrees.clear();
+    this.verifiedTopLevel = isGitRepo;
+    this.cachedDefaultBranch = null;
+    this.fileApprovalMode = "ask";
+
+    return {
+      root: resolved,
+      isGitRepo,
+      allowedRoots: this.getAllowedRoots(),
+    };
   }
 
   private async verifyStandaloneTargetRepo(): Promise<void> {
@@ -242,6 +321,9 @@ export class GitWorktreeAdapter implements WorkspacePort {
     ticketId: string,
     _roleId: AgentRoleId
   ): Promise<{ worktreePath: string; branch: string }> {
+    if (this.directLocalMode) {
+      return { worktreePath: this.targetRepoPath, branch: "local-workspace" };
+    }
     const safeTicket = ticketId.replace(/[^a-zA-Z0-9_-]/g, "_");
     const cached = this.readyWorktrees.get(safeTicket);
     if (cached && (await this.isValidWorktreeDir(cached.worktreePath))) {
@@ -502,6 +584,9 @@ export class GitWorktreeAdapter implements WorkspacePort {
     branch: string,
     commitMessage: string
   ): Promise<string> {
+    if (this.directLocalMode) {
+      return "Local workspace edits applied directly (non-git folder)";
+    }
     await this.verifyStandaloneTargetRepo();
     const baseBranch = await this.resolveDefaultBranch();
     await execFileAsync("git", ["checkout", baseBranch], {

@@ -22,6 +22,7 @@ import type {
   WorkspacePort,
 } from "../../../ports/index.ts";
 import { resolveSafeWorktreePath } from "../../git/path-guard.ts";
+import { ensureFreshAntigravityOAuthToken } from "../oauth-sso.ts";
 import {
   defaultProviderInvoker,
   UpstreamModelError,
@@ -101,7 +102,10 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
 
     const providerMeta = PROVIDER_METADATA[provider];
     const keyName = providerMeta.envKey;
-    const apiKey = this.secrets.getSecret(keyName);
+    const apiKey =
+      provider === "antigravity_oauth"
+        ? await ensureFreshAntigravityOAuthToken(this.secrets)
+        : this.secrets.getSecret(keyName);
 
     if (!apiKey || !apiKey.trim()) {
       const errMsg = `Missing ${keyName} for ${provider} (role ${req.role.id}). Configure it in Providers & OAuth Settings.`;
@@ -465,6 +469,31 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
               `Edit failed: old_string not found in ${targetPath}.`
             );
           } else {
+            if (this.workspace.getFileApprovalMode?.() === "ask") {
+              const approved = await req.requestApproval({
+                kind: "file_write",
+                action: `edit: ${targetPath}`,
+                risk: "medium",
+                reason: `Edit ${targetPath} in granted workspace`,
+              });
+              if (!approved) {
+                yield {
+                  id: uid(),
+                  ts: Date.now(),
+                  t: "tool.end",
+                  agentId: req.role.id,
+                  runId: req.runId,
+                  ticketId: req.ticket.id,
+                  callId: call.id,
+                  ok: false,
+                  preview: `Director rejected file change: ${targetPath}`,
+                };
+                observations.push(
+                  `File change rejected by Director: ${targetPath}`
+                );
+                continue;
+              }
+            }
             await fsp.writeFile(full, current.replace(oldStr, newStr), "utf8");
             yield {
               id: uid(),
@@ -501,8 +530,34 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
             observations.push(`Write DENIED: ${msg}`);
             continue;
           }
+          const content = call.args["content"] ?? "";
+          if (this.workspace.getFileApprovalMode?.() === "ask") {
+            const approved = await req.requestApproval({
+              kind: "file_write",
+              action: `write: ${targetPath}`,
+              risk: "medium",
+              reason: `Write ${targetPath} (${content.length} chars) in granted workspace`,
+            });
+            if (!approved) {
+              yield {
+                id: uid(),
+                ts: Date.now(),
+                t: "tool.end",
+                agentId: req.role.id,
+                runId: req.runId,
+                ticketId: req.ticket.id,
+                callId: call.id,
+                ok: false,
+                preview: `Director rejected file change: ${targetPath}`,
+              };
+              observations.push(
+                `File change rejected by Director: ${targetPath}`
+              );
+              continue;
+            }
+          }
           await fsp.mkdir(path.dirname(full), { recursive: true });
-          await fsp.writeFile(full, call.args["content"] ?? "", "utf8");
+          await fsp.writeFile(full, content, "utf8");
           yield {
             id: uid(),
             ts: Date.now(),

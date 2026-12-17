@@ -8,7 +8,7 @@ import type {
 } from "@agent-office/protocol";
 
 export interface ApprovalCallbackRequest {
-  kind: "command" | "merge" | "escalation";
+  kind: "command" | "merge" | "escalation" | "file_write";
   action: string;
   risk: "low" | "medium" | "high";
   reason: string;

@@ -50,6 +50,11 @@ const CommandPaletteModal = lazy(() =>
     default: m.CommandPaletteModal,
   }))
 );
+const WorkspaceModal = lazy(() =>
+  import("./features/workspace/WorkspaceModal.tsx").then((m) => ({
+    default: m.WorkspaceModal,
+  }))
+);
 
 const THEME_STORAGE_KEY = "agent-office:night-mode";
 const DRAWER_TAB_STORAGE_KEY = "agent-office:drawer-tab";
@@ -117,6 +122,7 @@ export const App: React.FC = () => {
   const [dispatchModalOpen, setDispatchModalOpen] = useState(false);
   const [inspectorModalOpen, setInspectorModalOpen] = useState(false);
   const [pipelineModalOpen, setPipelineModalOpen] = useState(false);
+  const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   const stageMainRef = useRef<HTMLElement>(null);
@@ -126,6 +132,7 @@ export const App: React.FC = () => {
     dispatchModalOpen ||
     inspectorModalOpen ||
     pipelineModalOpen ||
+    workspaceModalOpen ||
     paletteOpen ||
     settingsOpen;
   const stageInert = anyModalOpen || !sceneReady;
@@ -296,6 +303,14 @@ export const App: React.FC = () => {
     setPipelineModalOpen(false);
   }, []);
 
+  const handleOpenWorkspace = useCallback(() => {
+    setWorkspaceModalOpen(true);
+  }, []);
+
+  const handleCloseWorkspace = useCallback(() => {
+    setWorkspaceModalOpen(false);
+  }, []);
+
   const handleOpenPalette = useCallback(() => {
     setPaletteOpen(true);
   }, []);
@@ -375,6 +390,7 @@ export const App: React.FC = () => {
             onOpenDrawerTab={handleOpenDrawerTab}
             onOpenDispatch={handleOpenDispatch}
             onOpenPipeline={handleOpenPipeline}
+            onOpenWorkspace={handleOpenWorkspace}
             onOpenCommandPalette={handleOpenPalette}
             onInspectRole={openAgentInspector}
           />
@@ -420,6 +436,10 @@ export const App: React.FC = () => {
 
           {settingsOpen && (
             <ProvidersModal open onClose={handleCloseSettings} />
+          )}
+
+          {workspaceModalOpen && (
+            <WorkspaceModal open onClose={handleCloseWorkspace} />
           )}
 
           {paletteOpen && (

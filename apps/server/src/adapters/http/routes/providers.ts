@@ -27,6 +27,7 @@ import type {
   SecretStorePort,
 } from "../../../ports/index.ts";
 import { probeJcodeAuthStatus } from "../../runtimes/jcode/index.ts";
+import type { OAuthSsoManager } from "../../runtimes/oauth-sso.ts";
 import {
   HttpError,
   isPlainObject,
@@ -36,6 +37,56 @@ import {
   type CorsContext,
 } from "../http-utils.ts";
 
+function deriveOAuthRedirectUri(req: http.IncomingMessage): string {
+  const protoHeader = req.headers["x-forwarded-proto"];
+  const rawProto = Array.isArray(protoHeader)
+    ? protoHeader[0]
+    : protoHeader?.split(",")[0];
+  const proto = rawProto?.trim() === "https" ? "https" : "http";
+  const host = req.headers.host ?? "127.0.0.1:4173";
+  return `${proto}://${host}/api/auth/oauth/callback`;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function sendOAuthPopupHtml(
+  res: http.ServerResponse,
+  status: number,
+  ok: boolean,
+  message: string
+): void {
+  const safeMsg = escapeHtml(message);
+  const payload = JSON.stringify({
+    type: "agent-office:oauth-complete",
+    ok,
+    message,
+  });
+  const html = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Agent Office OAuth</title></head>
+<body style="font-family:system-ui,sans-serif;padding:24px;background:#18181b;color:#f4f4f5">
+  <h3>${ok ? "Signed in to Antigravity OAuth" : "OAuth Sign-In Failed"}</h3>
+  <p>${safeMsg}</p>
+  <script>
+    try { if (window.opener) { window.opener.postMessage(${payload}, "*"); } } catch (e) {}
+    ${ok ? "setTimeout(function(){ window.close(); }, 600);" : ""}
+  </script>
+</body>
+</html>`;
+  res.writeHead(status, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+  });
+  res.end(html);
+}
+
 export async function handleProviderRoutes(args: {
   req: http.IncomingMessage;
   res: http.ServerResponse;
@@ -44,6 +95,7 @@ export async function handleProviderRoutes(args: {
   secrets: SecretStorePort;
   modelDiscovery: ModelDiscoveryPort;
   modelSync?: ModelSyncService;
+  oauthSso?: OAuthSsoManager;
   cors: CorsContext;
 }): Promise<boolean> {
   const {
@@ -54,6 +106,7 @@ export async function handleProviderRoutes(args: {
     secrets,
     modelDiscovery,
     modelSync,
+    oauthSso,
     cors,
   } = args;
 
@@ -97,6 +150,78 @@ export async function handleProviderRoutes(args: {
         deprecatedPinnedModels.length > 0 ? deprecatedPinnedModels : undefined,
     };
   };
+
+  if (req.method === "GET" && url.pathname === "/api/auth/oauth/status" && oauthSso) {
+    const redirectUri = deriveOAuthRedirectUri(req);
+    sendJson(req, res, 200, oauthSso.getStatus(redirectUri), cors);
+    return true;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/auth/oauth/start" && oauthSso) {
+    const redirectUri = deriveOAuthRedirectUri(req);
+    const started = oauthSso.startAuthorization(redirectUri);
+    sendJson(req, res, 200, started, cors);
+    return true;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/auth/oauth/callback" && oauthSso) {
+    const errorParam = url.searchParams.get("error");
+    if (errorParam) {
+      sendOAuthPopupHtml(res, 400, false, `Provider returned error: ${errorParam}`);
+      return true;
+    }
+    const code = url.searchParams.get("code")?.trim() ?? "";
+    const state = url.searchParams.get("state")?.trim() ?? "";
+    if (!code || !state) {
+      sendOAuthPopupHtml(res, 400, false, "Missing OAuth code or state parameter.");
+      return true;
+    }
+    try {
+      await oauthSso.handleCallback(code, state);
+      if (modelSync) {
+        await modelSync.onSecretUpdated("ANTIGRAVITY_OAUTH_TOKEN");
+      } else {
+        modelDiscovery.clearCache("antigravity_oauth");
+      }
+      sendOAuthPopupHtml(
+        res,
+        200,
+        true,
+        "Authentication complete. You can close this window."
+      );
+    } catch (err) {
+      const status = err instanceof HttpError ? err.status : 500;
+      sendOAuthPopupHtml(
+        res,
+        status,
+        false,
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+    return true;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/auth/oauth/disconnect" && oauthSso) {
+    oauthSso.disconnect();
+    if (modelSync) {
+      await modelSync.onSecretUpdated("ANTIGRAVITY_OAUTH_TOKEN");
+    } else {
+      modelDiscovery.clearCache("antigravity_oauth");
+    }
+    const redirectUri = deriveOAuthRedirectUri(req);
+    sendJson(
+      req,
+      res,
+      200,
+      {
+        ok: true,
+        status: oauthSso.getStatus(redirectUri),
+        configuredKeys: secrets.listConfiguredKeys(),
+      },
+      cors
+    );
+    return true;
+  }
 
   if (req.method === "GET" && url.pathname === "/api/settings") {
     const snap = orchestrator.getSnapshot();

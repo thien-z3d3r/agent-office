@@ -71,7 +71,7 @@ export const AgentEventSchema = z.discriminatedUnion("t", [
     agentId: AgentRoleIdSchema,
     runId: z.string(),
     ticketId: z.string(),
-    kind: z.enum(["command", "merge", "escalation"]),
+    kind: z.enum(["command", "merge", "escalation", "file_write"]),
     action: z.string(),
     risk: z.enum(["low", "medium", "high"]),
     reason: z.string(),

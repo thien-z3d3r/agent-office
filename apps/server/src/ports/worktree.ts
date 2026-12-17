@@ -9,6 +9,16 @@ export interface WorkspaceSummary {
 }
 
 export interface WorkspacePort {
+  getWorkspaceRoot?(): string;
+  getAllowedRoots?(): string[];
+  isGitWorkspace?(): boolean;
+  setWorkspaceRoot?(dirPath: string): {
+    root: string;
+    isGitRepo: boolean;
+    allowedRoots: string[];
+  };
+  getFileApprovalMode?(): "ask" | "auto";
+  setFileApprovalMode?(mode: "ask" | "auto"): void;
   ensureWorktree(
     ticketId: string,
     roleId: AgentRoleId
