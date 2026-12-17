@@ -4,12 +4,28 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  ALL_ROLE_IDS,
+  createInitialOfficeState,
+  officeReducer,
+  type AgentRoleId,
+  type RoleConfig,
+} from "@agent-office/protocol";
+import {
+  computeStairY,
   createOfficeNavGrid,
+  DIRECTOR_DESK_CENTER,
   findGridPath,
+  findOfficePath3D,
   IntentQueue,
   resolveCharacterIntent,
   worldToCell,
+  ZONE_COORDINATES,
 } from "../../web/src/scene/nav-and-intent.ts";
+import {
+  LOFT,
+  ROLE_DESK_PLACEMENTS,
+  STAIRS,
+} from "../../web/src/scene/world/constants.ts";
 import { checkAssetBudgets } from "../../../assets/scripts/check_budgets.ts";
 import { createOfficeSystem } from "../src/index.ts";
 import { startOfficeHttpServer } from "../src/adapters/http/server.ts";
@@ -205,4 +221,253 @@ test("Built 3D web application and GLB models are served over HTTP alongside fix
   } finally {
     await handle.close();
   }
+});
+
+const TEST_ZONE_BY_ROLE: Record<AgentRoleId, string> = {
+  em: "em_glass_office",
+  pm: "planning_pod_pm",
+  tl: "planning_pod_tl",
+  fe: "dev_pod_fe",
+  be: "dev_pod_be",
+  qa: "qa_lab",
+  reviewer: "review_desk",
+  devops: "server_rack_corner",
+};
+
+function makeTestRole(id: AgentRoleId): RoleConfig {
+  return {
+    id,
+    title: id.toUpperCase(),
+    zone: TEST_ZONE_BY_ROLE[id],
+    tint: "#6366f1",
+    accessory: "none",
+    tools: ["read"],
+    allowCommands: [],
+  };
+}
+
+test("Handoff targets stand clear of recipient chairs in walkable aisles and distinct senders do not overlap", () => {
+  const grid = createOfficeNavGrid();
+  const emRole = makeTestRole("em");
+  const pmRole = makeTestRole("pm");
+  const beSeat = ZONE_COORDINATES["dev_pod_be"]!;
+
+  const emHandoff = resolveCharacterIntent(emRole, {
+    id: "em",
+    status: "handoff",
+    detail: "",
+    currentTicketId: "T-1",
+    targetZone: "role_be",
+    streamBuffer: "",
+    activeTool: null,
+    inTok: 0,
+    outTok: 0,
+    costUsd: 0,
+  });
+  const pmHandoff = resolveCharacterIntent(pmRole, {
+    id: "pm",
+    status: "handoff",
+    detail: "",
+    currentTicketId: "T-1",
+    targetZone: "role_be",
+    streamBuffer: "",
+    activeTool: null,
+    inTok: 0,
+    outTok: 0,
+    costUsd: 0,
+  });
+
+  assert.equal(emHandoff.targetY, 0);
+  const emDist = Math.hypot(
+    emHandoff.targetPos.x - beSeat.x,
+    emHandoff.targetPos.z - beSeat.z
+  );
+  const pmDist = Math.hypot(
+    pmHandoff.targetPos.x - beSeat.x,
+    pmHandoff.targetPos.z - beSeat.z
+  );
+  assert.ok(emDist >= 1.0, `EM handoff overlapped BE seat: dist=${emDist}`);
+  assert.ok(pmDist >= 1.0, `PM handoff overlapped BE seat: dist=${pmDist}`);
+
+  const senderDist = Math.hypot(
+    emHandoff.targetPos.x - pmHandoff.targetPos.x,
+    emHandoff.targetPos.z - pmHandoff.targetPos.z
+  );
+  assert.ok(senderDist >= 0.4, "Distinct senders overlapped at handoff");
+
+  assert.deepEqual(emHandoff.facingPos, {
+    x: ROLE_DESK_PLACEMENTS.be.x,
+    z: ROLE_DESK_PLACEMENTS.be.z,
+  });
+
+  const emCell = worldToCell(grid, emHandoff.targetPos);
+  assert.equal(grid.blocked.has(`${emCell.c},${emCell.r}`), false);
+});
+
+test("waiting_approval routes workers up the stairs onto distinct non-overlapping Director Loft spots and back down cleanly", () => {
+  const grid = createOfficeNavGrid();
+  const loftIntents = ALL_ROLE_IDS.map((roleId) => {
+    const role = makeTestRole(roleId);
+    return resolveCharacterIntent(role, {
+      id: roleId,
+      status: "waiting_approval",
+      detail: "",
+      currentTicketId: "T-1",
+      targetZone: "director_desk",
+      streamBuffer: "",
+      activeTool: null,
+      inTok: 0,
+      outTok: 0,
+      costUsd: 0,
+    });
+  });
+
+  for (const intent of loftIntents) {
+    assert.equal(intent.targetY, LOFT.y);
+    assert.ok(intent.targetPos.x >= LOFT.minX + 1.5 && intent.targetPos.x <= LOFT.maxX - 1.5);
+    assert.ok(intent.targetPos.z >= LOFT.minZ + 0.8 && intent.targetPos.z <= LOFT.maxZ - 1.0);
+    assert.deepEqual(intent.facingPos, DIRECTOR_DESK_CENTER);
+  }
+
+  for (let i = 0; i < loftIntents.length; i++) {
+    for (let j = i + 1; j < loftIntents.length; j++) {
+      const d = Math.hypot(
+        loftIntents[i]!.targetPos.x - loftIntents[j]!.targetPos.x,
+        loftIntents[i]!.targetPos.z - loftIntents[j]!.targetPos.z
+      );
+      assert.ok(d >= 0.75, `Loft waiting positions ${i} and ${j} too close: ${d}`);
+    }
+  }
+
+  const beSeat = ZONE_COORDINATES["dev_pod_be"]!;
+  const beLoft = loftIntents[ALL_ROLE_IDS.indexOf("be")]!;
+  const upPath = findOfficePath3D(
+    grid,
+    { x: beSeat.x, y: 0, z: beSeat.z },
+    { x: beLoft.targetPos.x, y: beLoft.targetY, z: beLoft.targetPos.z }
+  );
+  assert.ok(upPath.some((pt) => pt.y === 0 && pt.x < STAIRS.fromX));
+  assert.ok(upPath.some((pt) => pt.y === LOFT.y && pt.x > STAIRS.toX));
+  assert.equal(upPath[upPath.length - 1]!.y, LOFT.y);
+  assert.equal(computeStairY(STAIRS.fromX), 0);
+  assert.equal(computeStairY((STAIRS.fromX + STAIRS.toX) / 2), LOFT.y / 2);
+  assert.equal(computeStairY(STAIRS.toX), LOFT.y);
+
+  const downPath = findOfficePath3D(
+    grid,
+    { x: beLoft.targetPos.x, y: LOFT.y, z: beLoft.targetPos.z },
+    { x: beSeat.x, y: 0, z: beSeat.z }
+  );
+  const footIdx = downPath.findIndex((pt) => pt.y === 0 && pt.x < STAIRS.fromX);
+  assert.ok(footIdx > 0);
+  for (let k = footIdx; k < downPath.length; k++) {
+    const cell = worldToCell(grid, downPath[k]!);
+    assert.equal(grid.blocked.has(`${cell.c},${cell.r}`), false);
+  }
+  assert.equal(downPath[downPath.length - 1]!.y, 0);
+});
+
+test("officeReducer releases handoff senders when recipients request approval, receive decisions, complete, or chain handoffs", () => {
+  const base = createInitialOfficeState();
+  const afterHandoff = officeReducer(base, {
+    id: "ev-1",
+    t: "handoff",
+    ts: 10,
+    ticketId: "T-7",
+    from: "em",
+    to: "be",
+    stage: "InProgress",
+    note: "EM assigned T-7 to BE",
+  });
+  assert.equal(afterHandoff.agents.em.status, "handoff");
+  assert.equal(afterHandoff.agents.em.targetZone, "role_be");
+
+  const afterApprovalReq = officeReducer(afterHandoff, {
+    id: "ev-2",
+    t: "approval.req",
+    ts: 20,
+    reqId: "req-1",
+    agentId: "be",
+    runId: "run-1",
+    ticketId: "T-7",
+    kind: "command",
+    action: "npm run dev",
+    risk: "low",
+    reason: "Run dev server",
+  });
+  assert.equal(afterApprovalReq.agents.be.status, "waiting_approval");
+  assert.equal(afterApprovalReq.agents.em.status, "done");
+  assert.equal(afterApprovalReq.agents.em.targetZone, null);
+
+  const afterApprovalRes = officeReducer(afterHandoff, {
+    id: "ev-2b",
+    t: "approval.res",
+    ts: 22,
+    reqId: "req-1",
+    approved: true,
+    resolvedBy: "director",
+  });
+  assert.equal(afterApprovalRes.agents.em.status, "handoff");
+
+  const reqOnClean = officeReducer(afterHandoff, {
+    id: "ev-2c",
+    t: "approval.req",
+    ts: 21,
+    reqId: "req-2",
+    agentId: "be",
+    runId: "run-1",
+    ticketId: "T-7",
+    kind: "command",
+    action: "npm test",
+    risk: "low",
+    reason: "Run tests",
+  });
+  const afterDecisionRelease = officeReducer(
+    {
+      ...reqOnClean,
+      agents: {
+        ...reqOnClean.agents,
+        em: { ...reqOnClean.agents.em, status: "handoff", targetZone: "role_be" },
+      },
+    },
+    {
+      id: "ev-2d",
+      t: "approval.res",
+      ts: 23,
+      reqId: "req-2",
+      approved: true,
+      resolvedBy: "director",
+    }
+  );
+  assert.equal(afterDecisionRelease.agents.be.status, "thinking");
+  assert.equal(afterDecisionRelease.agents.em.status, "done");
+  assert.equal(afterDecisionRelease.agents.em.targetZone, null);
+
+  const afterSecondHandoff = officeReducer(afterHandoff, {
+    id: "ev-3",
+    t: "handoff",
+    ts: 25,
+    ticketId: "T-7",
+    from: "be",
+    to: "reviewer",
+    stage: "Review",
+    note: "Ready for review",
+  });
+  assert.equal(afterSecondHandoff.agents.em.status, "done");
+  assert.equal(afterSecondHandoff.agents.em.targetZone, null);
+  assert.equal(afterSecondHandoff.agents.be.status, "handoff");
+  assert.equal(afterSecondHandoff.agents.be.targetZone, "role_reviewer");
+
+  const afterReviewerDone = officeReducer(afterSecondHandoff, {
+    id: "ev-4",
+    t: "agent.status",
+    ts: 30,
+    agentId: "reviewer",
+    runId: "run-2",
+    status: "done",
+    ticketId: "T-7",
+    detail: "Review complete",
+  });
+  assert.equal(afterReviewerDone.agents.be.status, "done");
+  assert.equal(afterReviewerDone.agents.be.targetZone, null);
 });

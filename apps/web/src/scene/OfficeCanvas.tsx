@@ -9,11 +9,13 @@ import { preloadOfficeModels } from "./models.ts";
 import { disposeSharedToonCache } from "./toon.ts";
 import { ToonOutlineEffect } from "./toon-outline.ts";
 import {
+  computeStairY,
   createOfficeNavGrid,
-  findGridPath,
+  findOfficePath3D,
   IntentQueue,
+  isOnStairBand,
   resolveCharacterIntent,
-  type Vec2,
+  type Vec3,
 } from "./nav-and-intent.ts";
 import {
   buildAgentOfficeWorld,
@@ -241,8 +243,9 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
       {
         queue: IntentQueue;
         goalX: number;
+        goalY: number;
         goalZ: number;
-        path: Vec2[];
+        path: Vec3[];
         pathIdx: number;
       }
     >();
@@ -371,12 +374,12 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
             hasNeedy = true;
           }
 
-          const intentStatus = live.status;
           let nav = workerNavs.get(role.id);
           if (!nav) {
             nav = {
               queue: new IntentQueue(600, 3),
               goalX: pos.x,
+              goalY: pos.y,
               goalZ: pos.z,
               path: [],
               pathIdx: 0,
@@ -387,37 +390,46 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
             resolveCharacterIntent(role, live),
             nowPerf
           );
+          const activeStatus = resolvedIntent.status;
 
           const isSeatedAtDesk =
-            intentStatus === "thinking" ||
-            intentStatus === "reading" ||
-            intentStatus === "done" ||
-            intentStatus === "error" ||
-            (intentStatus === "writing" && role.id !== "pm");
+            activeStatus === "thinking" ||
+            activeStatus === "reading" ||
+            activeStatus === "done" ||
+            activeStatus === "error" ||
+            (activeStatus === "writing" && role.id !== "pm");
           const targetVec =
-            intentStatus === "standup"
+            activeStatus === "standup"
               ? desk.meetingSeatWorldPos
               : isSeatedAtDesk
                 ? desk.seatWorldPos
                 : {
                     x: resolvedIntent.targetPos.x,
-                    y: 0,
+                    y: resolvedIntent.targetY,
                     z: resolvedIntent.targetPos.z,
                   };
           const desiredRotY =
-            intentStatus === "standup"
+            activeStatus === "standup"
               ? desk.meetingSeatAnchor.rotation.y
-              : desk.def.rotY + Math.PI;
+              : resolvedIntent.facingPos
+                ? Math.atan2(
+                    resolvedIntent.facingPos.x - targetVec.x,
+                    resolvedIntent.facingPos.z - targetVec.z
+                  )
+                : desk.def.rotY + Math.PI;
 
-          if (Math.hypot(nav.goalX - targetVec.x, nav.goalZ - targetVec.z) > 0.15) {
+          if (
+            Math.hypot(nav.goalX - targetVec.x, nav.goalZ - targetVec.z) > 0.15 ||
+            Math.abs(nav.goalY - targetVec.y) > 0.15
+          ) {
             nav.goalX = targetVec.x;
+            nav.goalY = targetVec.y;
             nav.goalZ = targetVec.z;
-            nav.path =
-              findGridPath(
-                navGrid,
-                { x: pos.x, z: pos.z },
-                { x: targetVec.x, z: targetVec.z }
-              ) ?? [{ x: targetVec.x, z: targetVec.z }];
+            nav.path = findOfficePath3D(
+              navGrid,
+              { x: pos.x, y: pos.y, z: pos.z },
+              targetVec
+            );
             nav.pathIdx = 0;
           }
 
@@ -427,7 +439,11 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
           let nextZ = pos.z;
           let nextRotY = desiredRotY;
 
-          const directDist = Math.hypot(targetVec.x - pos.x, targetVec.z - pos.z);
+          const directDist = Math.hypot(
+            targetVec.x - pos.x,
+            targetVec.y - pos.y,
+            targetVec.z - pos.z
+          );
           if (isReduced || directDist < 0.05) {
             if (directDist > 0.001) {
               workerMoved = true;
@@ -440,41 +456,56 @@ export const OfficeCanvas: React.FC<OfficeCanvasProps> = React.memo(({
           } else {
             let waypoint = nav.path[nav.pathIdx] ?? {
               x: targetVec.x,
+              y: targetVec.y,
               z: targetVec.z,
             };
             while (
               nav.pathIdx < nav.path.length - 1 &&
-              Math.hypot(waypoint.x - pos.x, waypoint.z - pos.z) < 0.18
+              Math.hypot(
+                waypoint.x - pos.x,
+                waypoint.y - pos.y,
+                waypoint.z - pos.z
+              ) < 0.22
             ) {
               nav.pathIdx++;
               waypoint = nav.path[nav.pathIdx]!;
             }
             const wx = waypoint.x - pos.x;
+            const wy = waypoint.y - pos.y;
             const wz = waypoint.z - pos.z;
-            const wDist = Math.hypot(wx, wz);
+            const wDist = Math.hypot(wx, wy, wz);
             if (wDist > 0.001) {
               const speed = 4.2;
               const step = Math.min(wDist, speed * dt);
               nextX = pos.x + (wx / wDist) * step;
+              nextY = pos.y + (wy / wDist) * step;
               nextZ = pos.z + (wz / wDist) * step;
-              nextRotY = Math.atan2(wx, wz);
+              if (Math.hypot(wx, wz) > 0.001) {
+                nextRotY = Math.atan2(wx, wz);
+              }
               workerMoved = true;
               sceneActive = true;
             }
-            // Ground walking actors at y=0 and transition smoothly to seat height only within chair reach.
-            const remainingToGoal = Math.hypot(
-              targetVec.x - nextX,
-              targetVec.z - nextZ
-            );
-            nextY = remainingToGoal > 0.35 ? 0 : targetVec.y;
+            if (Math.abs(wy) > 0.05 && isOnStairBand(nextX, nextZ)) {
+              nextY = computeStairY(nextX);
+            } else if (pos.y < 1.0 && targetVec.y < 1.0 && waypoint.y < 1.0) {
+              // Ground walking actors at y=0 and transition smoothly to seat height only within chair reach.
+              const remainingToGoal = Math.hypot(
+                targetVec.x - nextX,
+                targetVec.z - nextZ
+              );
+              nextY = remainingToGoal > 0.35 ? 0 : targetVec.y;
+            }
           }
 
           workerPool.setTransform(role.id, nextX, nextY, nextZ, nextRotY);
 
-          for (let i = 0; i < doors.length; i++) {
-            const d = doors[i]!;
-            if (!doorNear[i] && Math.hypot(nextX - d.x, nextZ - d.z) < 2.6) {
-              doorNear[i] = true;
+          if (nextY < 1.5) {
+            for (let i = 0; i < doors.length; i++) {
+              const d = doors[i]!;
+              if (!doorNear[i] && Math.hypot(nextX - d.x, nextZ - d.z) < 2.6) {
+                doorNear[i] = true;
+              }
             }
           }
 

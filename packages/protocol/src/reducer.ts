@@ -32,6 +32,27 @@ function canTaskRowBindAgent(
   return !prevTicketActive && !rowTicketTerminal;
 }
 
+function releaseHandoffSenders(
+  agents: Record<AgentRoleId, AgentLiveState>,
+  predicate: (id: AgentRoleId, ag: AgentLiveState) => boolean
+): Record<AgentRoleId, AgentLiveState> {
+  let next: Record<AgentRoleId, AgentLiveState> | undefined;
+  for (const id of ALL_ROLE_IDS) {
+    const ag = agents[id];
+    if (ag.status === "handoff" && predicate(id, ag)) {
+      if (!next) {
+        next = { ...agents };
+      }
+      next[id] = {
+        ...ag,
+        status: "done",
+        targetZone: null,
+      };
+    }
+  }
+  return next ?? agents;
+}
+
 export function officeReducer(
   state: OfficeStateSnapshot,
   event: AgentEvent
@@ -51,20 +72,31 @@ export function officeReducer(
           : event.status === "idle"
             ? null
             : prev.targetZone;
+      const nextTicketId = event.ticketId ?? prev.currentTicketId;
+      let nextAgents: Record<AgentRoleId, AgentLiveState> = {
+        ...state.agents,
+        [event.agentId]: {
+          ...prev,
+          status: event.status,
+          detail: event.detail ?? prev.detail,
+          currentTicketId: nextTicketId,
+          targetZone: nextZone,
+          activeTool: terminalStatus ? null : prev.activeTool,
+          streamBuffer: event.status === "thinking" ? "" : prev.streamBuffer,
+        },
+      };
+      if (event.status === "done" || event.status === "error") {
+        nextAgents = releaseHandoffSenders(
+          nextAgents,
+          (id, ag) =>
+            id !== event.agentId &&
+            ag.targetZone === `role_${event.agentId}` &&
+            ag.currentTicketId === nextTicketId
+        );
+      }
       return {
         ...state,
-        agents: {
-          ...state.agents,
-          [event.agentId]: {
-            ...prev,
-            status: event.status,
-            detail: event.detail ?? prev.detail,
-            currentTicketId: event.ticketId ?? prev.currentTicketId,
-            targetZone: nextZone,
-            activeTool: terminalStatus ? null : prev.activeTool,
-            streamBuffer: event.status === "thinking" ? "" : prev.streamBuffer,
-          },
-        },
+        agents: nextAgents,
         eventCount,
       };
     }
@@ -123,6 +155,15 @@ export function officeReducer(
     }
     case "approval.req": {
       const prev = state.agents[event.agentId];
+      const updatedAgents: Record<AgentRoleId, AgentLiveState> = {
+        ...state.agents,
+        [event.agentId]: {
+          ...prev,
+          status: "waiting_approval",
+          detail: `Waiting Director approval: ${event.action}`,
+          targetZone: "director_desk",
+        },
+      };
       return {
         ...state,
         approvals: {
@@ -139,15 +180,13 @@ export function officeReducer(
             ts: event.ts,
           },
         },
-        agents: {
-          ...state.agents,
-          [event.agentId]: {
-            ...prev,
-            status: "waiting_approval",
-            detail: `Waiting Director approval: ${event.action}`,
-            targetZone: "director_desk",
-          },
-        },
+        agents: releaseHandoffSenders(
+          updatedAgents,
+          (id, ag) =>
+            id !== event.agentId &&
+            ag.targetZone === `role_${event.agentId}` &&
+            ag.currentTicketId === event.ticketId
+        ),
         eventCount,
       };
     }
@@ -159,43 +198,54 @@ export function officeReducer(
       const nextApprovals = { ...state.approvals };
       delete nextApprovals[event.reqId];
       const prev = state.agents[req.agentId];
+      const updatedAgents: Record<AgentRoleId, AgentLiveState> = {
+        ...state.agents,
+        [req.agentId]: {
+          ...prev,
+          status: event.approved ? "thinking" : "error",
+          detail: event.approved
+            ? `Director approved: ${req.action}`
+            : `Director denied: ${req.action}`,
+          targetZone: null,
+        },
+      };
       return {
         ...state,
         approvals: nextApprovals,
-        agents: {
-          ...state.agents,
-          [req.agentId]: {
-            ...prev,
-            status: event.approved ? "thinking" : "error",
-            detail: event.approved
-              ? `Director approved: ${req.action}`
-              : `Director denied: ${req.action}`,
-            targetZone: null,
-          },
-        },
+        agents: releaseHandoffSenders(
+          updatedAgents,
+          (id, ag) =>
+            id !== req.agentId &&
+            ag.targetZone === `role_${req.agentId}` &&
+            ag.currentTicketId === req.ticketId
+        ),
         eventCount,
       };
     }
     case "handoff": {
       const fromAgent = state.agents[event.from];
       const toAgent = state.agents[event.to];
+      const updatedAgents: Record<AgentRoleId, AgentLiveState> = {
+        ...state.agents,
+        [event.from]: {
+          ...fromAgent,
+          status: "handoff",
+          currentTicketId: event.ticketId,
+          detail: `Handoff ${event.ticketId} -> ${event.to.toUpperCase()}: ${event.note}`,
+          targetZone: `role_${event.to}`,
+        },
+        [event.to]: {
+          ...toAgent,
+          currentTicketId: event.ticketId,
+          detail: `Received ${event.ticketId} from ${event.from.toUpperCase()}`,
+        },
+      };
       return {
         ...state,
-        agents: {
-          ...state.agents,
-          [event.from]: {
-            ...fromAgent,
-            status: "handoff",
-            currentTicketId: event.ticketId,
-            detail: `Handoff ${event.ticketId} -> ${event.to.toUpperCase()}: ${event.note}`,
-            targetZone: `role_${event.to}`,
-          },
-          [event.to]: {
-            ...toAgent,
-            currentTicketId: event.ticketId,
-            detail: `Received ${event.ticketId} from ${event.from.toUpperCase()}`,
-          },
-        },
+        agents: releaseHandoffSenders(
+          updatedAgents,
+          (id, ag) => id !== event.from && ag.currentTicketId === event.ticketId
+        ),
         eventCount,
       };
     }
@@ -432,6 +482,12 @@ export function officeReducer(
                 subAgentId: event.row.subAgentId,
                 model: event.row.model ?? prevAgent.model ?? null,
                 currentTicketId: event.row.ticketId,
+                status:
+                  event.row.status === "done" && prevAgent.status === "handoff"
+                    ? "done"
+                    : prevAgent.status,
+                targetZone:
+                  event.row.status === "done" ? null : prevAgent.targetZone,
               },
             }
           : state.agents,

@@ -6,14 +6,22 @@ import type {
 } from "@agent-office/protocol";
 import {
   FLOOR,
+  LOFT,
   MEETING_OFFSETS,
   MEETING_ROOM,
   MEETING_TABLE,
   ROLE_DESK_PLACEMENTS,
+  STAIRS,
 } from "./world/constants.ts";
 
 export interface Vec2 {
   x: number;
+  z: number;
+}
+
+export interface Vec3 {
+  x: number;
+  y: number;
   z: number;
 }
 
@@ -22,6 +30,36 @@ function deskSeatPos(roleId: AgentRoleId): Vec2 {
   const signZ = d.rotY === 0 ? 1 : -1;
   return { x: d.x, z: Number((d.z + 0.9 * signZ).toFixed(2)) };
 }
+
+function deskVisitorPos(roleId: AgentRoleId): Vec2 {
+  const d = ROLE_DESK_PLACEMENTS[roleId];
+  const signZ = d.rotY === 0 ? 1 : -1;
+  return { x: d.x, z: Number((d.z + 2.05 * signZ).toFixed(2)) };
+}
+
+export const DIRECTOR_DESK_CENTER: Vec2 = { x: 13.9, z: 10.3 };
+
+const ROLE_DIRECTOR_VISITOR_OFFSETS: Record<AgentRoleId, Vec2> = {
+  be: { x: 13.9, z: 9.0 },
+  fe: { x: 13.1, z: 9.0 },
+  devops: { x: 14.7, z: 9.0 },
+  qa: { x: 12.3, z: 9.15 },
+  reviewer: { x: 15.5, z: 9.15 },
+  tl: { x: 11.8, z: 9.85 },
+  pm: { x: 16.0, z: 9.85 },
+  em: { x: 11.8, z: 10.65 },
+};
+
+const ROLE_HANDOFF_LANE: Record<AgentRoleId, number> = {
+  em: -0.45,
+  pm: 0,
+  tl: 0.45,
+  fe: -0.45,
+  be: 0,
+  qa: 0.45,
+  reviewer: -0.45,
+  devops: 0.45,
+};
 
 export const ZONE_COORDINATES: Record<string, Vec2> = {
   em_glass_office: deskSeatPos("em"),
@@ -38,15 +76,15 @@ export const ZONE_COORDINATES: Record<string, Vec2> = {
   server_rack: { x: 14.0, z: -10.0 },
   meeting_room: { x: MEETING_TABLE.x, z: 9.2 },
   lounge: { x: 8.2, z: 0.0 },
-  director_desk: { x: 4.5, z: 9.5 },
-  role_em: deskSeatPos("em"),
-  role_pm: deskSeatPos("pm"),
-  role_tl: deskSeatPos("tl"),
-  role_fe: deskSeatPos("fe"),
-  role_be: deskSeatPos("be"),
-  role_qa: deskSeatPos("qa"),
-  role_reviewer: deskSeatPos("reviewer"),
-  role_devops: deskSeatPos("devops"),
+  director_desk: { x: 13.9, z: 9.0 },
+  role_em: deskVisitorPos("em"),
+  role_pm: deskVisitorPos("pm"),
+  role_tl: deskVisitorPos("tl"),
+  role_fe: deskVisitorPos("fe"),
+  role_be: deskVisitorPos("be"),
+  role_qa: deskVisitorPos("qa"),
+  role_reviewer: deskVisitorPos("reviewer"),
+  role_devops: deskVisitorPos("devops"),
 };
 
 const ROLE_LOUNGE_OFFSETS: Record<AgentRoleId, Vec2> = {
@@ -125,10 +163,11 @@ export function createOfficeNavGrid(): NavGrid {
   blockRect(MEETING_ROOM.minX, MEETING_ROOM.door.x0 - 0.1, 8.0, 8.9);
   blockRect(MEETING_ROOM.door.x1 + 0.1, MEETING_ROOM.maxX, 8.0, 8.9);
 
-  // Lounge sofa & coffee table + kitchen counter.
+  // Lounge sofa & coffee table + kitchen counter + solid staircase base.
   blockRect(9.9, 11.1, -1.1, 1.1);
   blockRect(12.3, 13.7, -0.6, 0.6);
   blockRect(-17.0, -12.0, 11.1, 12.8);
+  blockRect(STAIRS.fromX + 0.1, STAIRS.toX - 0.1, STAIRS.minZ, STAIRS.maxZ);
 
   return { cols, rows, cellSize, originX, originZ, blocked };
 }
@@ -238,6 +277,118 @@ export function findGridPath(
   return null;
 }
 
+const STAIR_CENTER_Z = Number(((STAIRS.minZ + STAIRS.maxZ) / 2).toFixed(2));
+const STAIR_FOOT: Vec3 = {
+  x: Number((STAIRS.fromX - 0.55).toFixed(2)),
+  y: 0,
+  z: STAIR_CENTER_Z,
+};
+const STAIR_TOP: Vec3 = {
+  x: Number((STAIRS.toX + 0.55).toFixed(2)),
+  y: LOFT.y,
+  z: STAIR_CENTER_Z,
+};
+const LOFT_LANDING: Vec3 = { x: 11.4, y: LOFT.y, z: 10.3 };
+const LOFT_FRONT_CORNER: Vec3 = { x: 11.6, y: LOFT.y, z: 9.0 };
+const LOFT_EAST_CORNER: Vec3 = { x: 16.0, y: LOFT.y, z: 9.0 };
+
+export function computeStairY(x: number): number {
+  const ratio = Math.max(
+    0,
+    Math.min(1, (x - STAIRS.fromX) / (STAIRS.toX - STAIRS.fromX))
+  );
+  return ratio * LOFT.y;
+}
+
+export function isOnStairBand(x: number, z: number): boolean {
+  return (
+    x >= STAIRS.fromX - 0.6 &&
+    x <= STAIRS.toX + 0.6 &&
+    z >= STAIRS.minZ - 0.35 &&
+    z <= STAIRS.maxZ + 0.35
+  );
+}
+
+function appendGroundSegment(
+  grid: NavGrid,
+  from: Vec2,
+  to: Vec2,
+  toY: number,
+  out: Vec3[]
+): void {
+  const path2D = findGridPath(grid, from, to);
+  if (!path2D || path2D.length === 0) {
+    out.push({ x: to.x, y: toY, z: to.z });
+    return;
+  }
+  for (let i = 0; i < path2D.length; i++) {
+    const pt = path2D[i]!;
+    out.push({ x: pt.x, y: i === path2D.length - 1 ? toY : 0, z: pt.z });
+  }
+}
+
+export function findOfficePath3D(
+  grid: NavGrid,
+  start: Vec3,
+  goal: Vec3
+): Vec3[] {
+  const startOnLoft = start.y >= LOFT.y * 0.5;
+  const startOnStairs = start.y > 0.05 && start.y < LOFT.y - 0.05;
+  const goalOnLoft = goal.y >= LOFT.y * 0.5;
+
+  if (!startOnLoft && !startOnStairs && !goalOnLoft) {
+    const out: Vec3[] = [];
+    appendGroundSegment(grid, start, goal, goal.y, out);
+    return out;
+  }
+
+  const out: Vec3[] = [];
+
+  if (goalOnLoft && !startOnLoft) {
+    if (!startOnStairs) {
+      appendGroundSegment(grid, start, STAIR_FOOT, 0, out);
+    } else {
+      out.push({ ...STAIR_TOP });
+    }
+    if (out.length === 0 || out[out.length - 1]!.y < LOFT.y * 0.5) {
+      out.push({ ...STAIR_TOP });
+    }
+    out.push({ ...LOFT_LANDING });
+    if (goal.x > 15.2 && goal.z > 9.4) {
+      out.push({ ...LOFT_FRONT_CORNER }, { ...LOFT_EAST_CORNER }, goal);
+    } else if (goal.z < 9.6 && goal.x > 12.0) {
+      out.push({ ...LOFT_FRONT_CORNER }, goal);
+    } else {
+      out.push(goal);
+    }
+    return out;
+  }
+
+  if (startOnLoft && goalOnLoft) {
+    const crossingWestToEast = start.x < 12.4 && goal.x > 15.2 && goal.z > 9.4;
+    const crossingEastToWest = start.x > 15.2 && start.z > 9.4 && goal.x < 12.4;
+    if (crossingWestToEast) {
+      return [{ ...LOFT_FRONT_CORNER }, { ...LOFT_EAST_CORNER }, goal];
+    }
+    if (crossingEastToWest) {
+      return [{ ...LOFT_EAST_CORNER }, { ...LOFT_FRONT_CORNER }, goal];
+    }
+    return [goal];
+  }
+
+  if (startOnLoft) {
+    if (start.x > 15.2 && start.z > 9.4) {
+      out.push({ ...LOFT_EAST_CORNER }, { ...LOFT_FRONT_CORNER });
+    } else if (start.z < 9.6 && start.x > 12.0) {
+      out.push({ ...LOFT_FRONT_CORNER });
+    }
+    out.push({ ...LOFT_LANDING }, { ...STAIR_TOP });
+  }
+  out.push({ ...STAIR_FOOT });
+  appendGroundSegment(grid, STAIR_FOOT, goal, goal.y, out);
+  return out;
+}
+
 export type AnimationClipName =
   | "Idle"
   | "Walk"
@@ -254,6 +405,8 @@ export type AnimationClipName =
 export interface CharacterIntent {
   status: AgentStatus;
   targetPos: Vec2;
+  targetY: number;
+  facingPos?: Vec2;
   walkClip: "Walk" | "Walk_Carry";
   arrivalClip: AnimationClipName;
   timeScale: number;
@@ -272,6 +425,7 @@ export function resolveCharacterIntent(
       return {
         status: "idle",
         targetPos: ROLE_LOUNGE_OFFSETS[role.id],
+        targetY: 0,
         walkClip: "Walk",
         arrivalClip: role.id === "be" || role.id === "em" ? "Drink" : "Idle",
         timeScale: 1.0,
@@ -282,6 +436,7 @@ export function resolveCharacterIntent(
       return {
         status: "thinking",
         targetPos: deskPos,
+        targetY: 0,
         walkClip: "Walk",
         arrivalClip: "Sit_Idle",
         timeScale: 1.0,
@@ -292,6 +447,7 @@ export function resolveCharacterIntent(
       return {
         status: "reading",
         targetPos: deskPos,
+        targetY: 0,
         walkClip: "Walk",
         arrivalClip: "Read",
         timeScale: 1.0,
@@ -305,6 +461,7 @@ export function resolveCharacterIntent(
           role.id === "pm"
             ? ZONE_COORDINATES["whiteboard"]!
             : deskPos,
+        targetY: 0,
         walkClip: "Walk",
         arrivalClip: role.id === "pm" ? "Type_Standing" : "Sit_Type",
         timeScale: 1.5,
@@ -321,6 +478,7 @@ export function resolveCharacterIntent(
             : role.id === "qa"
               ? ZONE_COORDINATES["device_wall"]!
               : deskPos,
+        targetY: 0,
         walkClip: "Walk",
         arrivalClip: "Type_Standing",
         timeScale: 1.2,
@@ -330,7 +488,9 @@ export function resolveCharacterIntent(
     case "waiting_approval":
       return {
         status: "waiting_approval",
-        targetPos: ZONE_COORDINATES["director_desk"]!,
+        targetPos: ROLE_DIRECTOR_VISITOR_OFFSETS[role.id],
+        targetY: LOFT.y,
+        facingPos: DIRECTOR_DESK_CENTER,
         walkClip: "Walk_Carry",
         arrivalClip: "Raise_Hand",
         timeScale: 1.0,
@@ -338,12 +498,32 @@ export function resolveCharacterIntent(
         loopOnce: false,
       };
     case "handoff": {
-      const targetZonePos =
-        (live.targetZone ? ZONE_COORDINATES[live.targetZone] : undefined) ??
-        deskPos;
+      const targetRoleId = live.targetZone?.startsWith("role_")
+        ? (live.targetZone.slice(5) as AgentRoleId)
+        : null;
+      const recipientPlacement =
+        targetRoleId && targetRoleId in ROLE_DESK_PLACEMENTS
+          ? ROLE_DESK_PLACEMENTS[targetRoleId]
+          : null;
+      let targetZonePos: Vec2;
+      let facingPos: Vec2 | undefined;
+      if (recipientPlacement && targetRoleId) {
+        const visitorBase = deskVisitorPos(targetRoleId);
+        targetZonePos = {
+          x: Number((visitorBase.x + ROLE_HANDOFF_LANE[role.id]).toFixed(2)),
+          z: visitorBase.z,
+        };
+        facingPos = { x: recipientPlacement.x, z: recipientPlacement.z };
+      } else {
+        targetZonePos =
+          (live.targetZone ? ZONE_COORDINATES[live.targetZone] : undefined) ??
+          deskPos;
+      }
       return {
         status: "handoff",
         targetPos: targetZonePos,
+        targetY: 0,
+        facingPos,
         walkClip: "Walk_Carry",
         arrivalClip: "Idle",
         timeScale: 1.15,
@@ -355,6 +535,7 @@ export function resolveCharacterIntent(
       return {
         status: "standup",
         targetPos: ROLE_MEETING_OFFSETS[role.id],
+        targetY: 0,
         walkClip: "Walk",
         arrivalClip: "Idle",
         timeScale: 1.0,
@@ -365,6 +546,7 @@ export function resolveCharacterIntent(
       return {
         status: "error",
         targetPos: deskPos,
+        targetY: 0,
         walkClip: "Walk",
         arrivalClip: "Defeated",
         timeScale: 1.0,
@@ -375,6 +557,7 @@ export function resolveCharacterIntent(
       return {
         status: "done",
         targetPos: deskPos,
+        targetY: 0,
         walkClip: "Walk",
         arrivalClip: "Cheer",
         timeScale: 1.0,
@@ -409,7 +592,8 @@ export class IntentQueue {
     if (
       tail.status === intent.status &&
       tail.targetPos.x === intent.targetPos.x &&
-      tail.targetPos.z === intent.targetPos.z
+      tail.targetPos.z === intent.targetPos.z &&
+      tail.targetY === intent.targetY
     ) {
       return this.tick(now);
     }
