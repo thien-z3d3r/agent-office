@@ -121,6 +121,13 @@ export class ModelSyncService {
     provider: ProviderId,
     options?: { forceRefresh?: boolean; notify?: boolean }
   ): Promise<ProviderModelCatalog> {
+    if (options?.forceRefresh && this.deps.metadataRegistry) {
+      try {
+        await this.deps.metadataRegistry.refresh(true);
+      } catch {
+        // Offline or network failure falls back to cached metadata.
+      }
+    }
     const discovery = await this.deps.modelDiscovery.discoverModels(provider, {
       forceRefresh: options?.forceRefresh,
     });
@@ -130,11 +137,34 @@ export class ModelSyncService {
       ? (id: string) => this.deps.metadataRegistry!.lookup(provider, id)
       : undefined;
 
+    const providerDiscovered =
+      discovery.discoveredModels ?? discovery.discoveredIds;
+    const registryModels =
+      providerDiscovered.length === 0
+        ? (this.deps.metadataRegistry?.listModels?.(provider) ?? [])
+        : [];
+    const discoveredInput =
+      providerDiscovered.length > 0 ? providerDiscovered : registryModels;
+    const effectiveSource =
+      providerDiscovered.length > 0
+        ? discovery.source
+        : registryModels.length > 0
+          ? "live"
+          : discovery.source;
+
     const models = mergeCuratedAndDiscoveredModels(
       provider,
-      discovery.discoveredModels ?? discovery.discoveredIds,
+      discoveredInput,
       metaLookup
     );
+
+    const configuredDefault = PROVIDER_METADATA[provider].defaultModel;
+    const defaultAvailable = models.some(
+      (m) => m.id === configuredDefault && m.available !== false
+    );
+    const effectiveDefaultModel = defaultAvailable
+      ? configuredDefault
+      : (models.find((m) => m.available !== false)?.id ?? configuredDefault);
 
     const activeModel = isCurrent ? snap.activeModel ?? null : null;
     const roleModels = isCurrent ? snap.roleModels : {};
@@ -152,10 +182,10 @@ export class ModelSyncService {
 
     const catalog: ProviderModelCatalog = {
       provider,
-      defaultModel: PROVIDER_METADATA[provider].defaultModel,
+      defaultModel: effectiveDefaultModel,
       activeModel,
       roleModels,
-      source: discovery.source,
+      source: effectiveSource,
       models,
       discoveredAt: discovery.discoveredAt,
       syncStatus,
@@ -206,9 +236,12 @@ export class ModelSyncService {
 
   async onSecretUpdated(keyName: string): Promise<void> {
     if (this.disposed) return;
-    const affected = ALL_PROVIDER_IDS.filter(
-      (p) => PROVIDER_METADATA[p].envKey === keyName
-    );
+    const affected =
+      keyName === "ANTHROPIC_BASE_URL"
+        ? (["claude"] as const)
+        : ALL_PROVIDER_IDS.filter(
+            (p) => PROVIDER_METADATA[p].envKey === keyName
+          );
     const targets = affected.length > 0 ? affected : ALL_PROVIDER_IDS;
     for (const p of targets) {
       this.deps.modelDiscovery.clearCache(p);

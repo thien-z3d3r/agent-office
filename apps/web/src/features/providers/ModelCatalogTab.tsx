@@ -45,17 +45,23 @@ function getSyncBadgeProps(catalog?: ProviderModelCatalog): {
   label: string;
 } {
   const status = catalog?.syncStatus;
-  if (status === "auth_missing") return { variant: "orange", label: "Auth Missing" };
-  if (status === "auth_expired") return { variant: "orange", label: "Auth Expired" };
-  if (status === "cli_missing") return { variant: "orange", label: "CLI Missing" };
-  if (status === "rate_limited") return { variant: "orange", label: "Rate Limited" };
-  if (status === "network_error") return { variant: "orange", label: "Sync Error" };
   if (catalog?.source === "live") {
+    if (status === "auth_missing") {
+      return { variant: "success", label: "Live Registry (Key Needed)" };
+    }
+    if (status === "cli_missing") {
+      return { variant: "success", label: "Live Registry (CLI Missing)" };
+    }
     return {
       variant: catalog.stale ? "orange" : "success",
       label: catalog.stale ? "Cached Live" : "Live Discovery",
     };
   }
+  if (status === "auth_missing") return { variant: "orange", label: "Auth Missing" };
+  if (status === "auth_expired") return { variant: "orange", label: "Auth Expired" };
+  if (status === "cli_missing") return { variant: "orange", label: "CLI Missing" };
+  if (status === "rate_limited") return { variant: "orange", label: "Rate Limited" };
+  if (status === "network_error") return { variant: "orange", label: "Sync Error" };
   return { variant: "neutral", label: "Curated" };
 }
 

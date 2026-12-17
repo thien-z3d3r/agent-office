@@ -39,6 +39,7 @@ export interface ModelMetadataPort {
     provider: ProviderId,
     modelId: string
   ): Partial<ModelCatalogEntry> | undefined;
+  listModels?(provider: ProviderId): DiscoveredModelRaw[];
 }
 
 export interface ModelCatalogCacheRow {

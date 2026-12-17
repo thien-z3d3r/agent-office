@@ -11,11 +11,11 @@ export const ALL_PROVIDER_IDS: readonly ProviderId[] = [
 ];
 
 export const PROVIDER_DEFAULT_MODELS: Record<ProviderId, string> = {
-  antigravity: "gemini-2.5-pro",
-  antigravity_oauth: "gemini-2.5-pro",
-  claude: "claude-sonnet-4-5-20250929",
-  openai_oauth: "gpt-5.4",
-  openai_api: "gpt-4.1",
-  kimi_code: "kimi-for-coding",
-  gemini: "gemini-2.5-flash",
+  antigravity: "gemini-4-neon",
+  antigravity_oauth: "gemini-4-neon",
+  claude: "claude-sonnet-5-5",
+  openai_oauth: "gpt-6.2-sol",
+  openai_api: "gpt-6.2-sol",
+  kimi_code: "kimi-k3.1-pro",
+  gemini: "gemini-4-neon",
 };

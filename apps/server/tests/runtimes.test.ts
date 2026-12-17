@@ -1416,3 +1416,63 @@ test("DefaultHarnessRuntimeAdapter injects coding playbooks per role and StageRu
 
   store.close();
 });
+
+test("resolveAnthropicApiRoot, buildAnthropicAuthHeaders, and AiSdkRuntimeAdapter support custom Claude base URL & 3rd-party keys", async () => {
+  const {
+    buildAnthropicAuthHeaders,
+    resolveAnthropicApiRoot,
+  } = await import("../src/adapters/runtimes/ai-sdk/provider-invokers.ts");
+
+  assert.deepEqual(resolveAnthropicApiRoot(undefined), {
+    root: "https://api.anthropic.com/v1",
+    isCustomBase: false,
+  });
+  assert.deepEqual(resolveAnthropicApiRoot("https://proxy.example.com"), {
+    root: "https://proxy.example.com/v1",
+    isCustomBase: true,
+  });
+  assert.deepEqual(resolveAnthropicApiRoot("https://proxy.example.com/v1/"), {
+    root: "https://proxy.example.com/v1",
+    isCustomBase: true,
+  });
+
+  const officialHeaders = buildAnthropicAuthHeaders("sk-ant-api03-test", false);
+  assert.equal(officialHeaders["x-api-key"], "sk-ant-api03-test");
+  assert.equal(officialHeaders["authorization"], undefined);
+
+  const thirdPartyHeaders = buildAnthropicAuthHeaders("sk-ant-fai-test-token", true);
+  assert.equal(thirdPartyHeaders["x-api-key"], "sk-ant-fai-test-token");
+  assert.equal(thirdPartyHeaders["authorization"], "Bearer sk-ant-fai-test-token");
+
+  const store = new SQLiteOfficeStore(":memory:");
+  store.setSecret("ANTHROPIC_API_KEY", "sk-ant-fai-test-token");
+  store.setSecret("ANTHROPIC_BASE_URL", "https://proxy.example.com");
+
+  let capturedBaseUrl: string | undefined;
+  const adapter = new AiSdkRuntimeAdapter(
+    store,
+    createMemoryWorkspace(process.cwd()),
+    async (args) => {
+      capturedBaseUrl = args.baseUrl;
+      return { text: "ok", inTok: 1, outTok: 1, costUsd: 0 };
+    },
+    1
+  );
+
+  for await (const _ev of adapter.run({
+    runId: "r-claude-proxy",
+    ticket: sampleTicket,
+    role: beRole,
+    provider: "claude",
+    model: "claude-sonnet-4-6",
+    prompt: "Say ok",
+    worktreePath: process.cwd(),
+    signal: new AbortController().signal,
+    requestApproval: async () => true,
+  })) {
+    // Drain events.
+  }
+
+  assert.equal(capturedBaseUrl, "https://proxy.example.com");
+  store.close();
+});

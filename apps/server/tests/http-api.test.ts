@@ -886,3 +886,60 @@ test("Remote opt-in mode allows 0.0.0.0 without token and restricts CORS to allo
     sys.store.close();
   }
 });
+
+test("POST /api/settings/secrets validates and stores ANTHROPIC_BASE_URL and allows clearing it", async () => {
+  const sys = createOfficeSystem({ dbPath: ":memory:", stepDelayMs: 5 });
+  const handle = await startOfficeHttpServer({
+    orchestrator: sys.orchestrator,
+    secrets: sys.store,
+    fixturesDir: path.join(rootDir, "apps/server/fixtures"),
+    host: "127.0.0.1",
+    port: 0,
+  });
+
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+
+    const badUrl = await fetch(`${base}/api/settings/secrets`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        keyName: "ANTHROPIC_BASE_URL",
+        value: "http://127.0.0.1:8080",
+      }),
+    });
+    assert.equal(badUrl.status, 400);
+
+    const saveUrl = await fetch(`${base}/api/settings/secrets`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        keyName: "ANTHROPIC_BASE_URL",
+        value: "https://proxy.example.com/",
+      }),
+    });
+    assert.equal(saveUrl.status, 200);
+    const saveBody = (await saveUrl.json()) as {
+      configuredKeys: Record<string, boolean>;
+    };
+    assert.equal(saveBody.configuredKeys["ANTHROPIC_BASE_URL"], true);
+    assert.equal(sys.store.getSecret("ANTHROPIC_BASE_URL"), "https://proxy.example.com");
+
+    const clearUrl = await fetch(`${base}/api/settings/secrets`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        keyName: "ANTHROPIC_BASE_URL",
+        value: "",
+      }),
+    });
+    assert.equal(clearUrl.status, 200);
+    const clearBody = (await clearUrl.json()) as {
+      configuredKeys: Record<string, boolean>;
+    };
+    assert.equal(clearBody.configuredKeys["ANTHROPIC_BASE_URL"], false);
+  } finally {
+    await handle.close();
+    sys.store.close();
+  }
+});

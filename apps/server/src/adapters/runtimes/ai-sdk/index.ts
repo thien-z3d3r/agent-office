@@ -125,7 +125,11 @@ export class AiSdkRuntimeAdapter implements AgentRuntimePort {
       requestedModel
     );
     const model = resolvedEntry?.id ?? requestedModel;
-    const baseUrl = this.providerConfigs?.[provider]?.baseUrl;
+    const baseUrl =
+      provider === "claude"
+        ? this.secrets.getSecret("ANTHROPIC_BASE_URL")?.trim() ||
+          this.providerConfigs?.claude?.baseUrl
+        : this.providerConfigs?.[provider]?.baseUrl;
     const systemPrompt = (
       this.options?.systemPromptBuilder ?? buildRoleSystemPrompt
     )(req.role);

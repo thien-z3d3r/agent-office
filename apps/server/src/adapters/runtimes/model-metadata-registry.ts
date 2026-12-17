@@ -3,7 +3,10 @@ import type {
   ModelCatalogEntry,
   ProviderId,
 } from "@agent-office/protocol";
-import type { ModelMetadataPort } from "../../ports/index.ts";
+import type {
+  DiscoveredModelRaw,
+  ModelMetadataPort,
+} from "../../ports/index.ts";
 import { validateUpstreamBaseUrl } from "../http/http-utils.ts";
 
 const DEFAULT_MODELS_DEV_URL = "https://models.dev/api.json";
@@ -29,6 +32,7 @@ type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 
 interface RemoteModelRecord {
   name?: string;
+  release_date?: string;
   limit?: { context?: number; output?: number };
   cost?: { input?: number; output?: number; cache_read?: number };
   tool_call?: boolean;
@@ -36,6 +40,10 @@ interface RemoteModelRecord {
   attachment?: boolean;
   status?: string;
 }
+
+const EXCLUDED_PUBLIC_MODEL_RE =
+  /(healthcare|image|audio|live|tts|whisper|embed|moderation|dall-e|sora|realtime|transcribe|translate)/i;
+const MAX_PUBLIC_REGISTRY_MODELS = 25;
 
 interface RemoteProviderRecord {
   models?: Record<string, RemoteModelRecord>;
@@ -226,6 +234,50 @@ export function createModelMetadataRegistry(
         }
       }
       return undefined;
+    },
+
+    listModels(provider: ProviderId): DiscoveredModelRaw[] {
+      const sectionKeys = PROVIDER_SECTION_KEYS[provider];
+      const seen = new Set<string>();
+      const collected: Array<{
+        releaseDate: string;
+        item: DiscoveredModelRaw;
+      }> = [];
+
+      for (const section of sectionKeys) {
+        const models = cachedData[section]?.models;
+        if (!models) continue;
+        for (const [rawId, rec] of Object.entries(models)) {
+          const id = rawId.trim();
+          if (!id || seen.has(id)) continue;
+          if (rec.status === "deprecated" || EXCLUDED_PUBLIC_MODEL_RE.test(id)) {
+            continue;
+          }
+          seen.add(id);
+          const mapped = toCatalogMetadata(provider, id, rec);
+          collected.push({
+            releaseDate:
+              typeof rec.release_date === "string" ? rec.release_date : "",
+            item: {
+              id,
+              label: mapped.label,
+              contextWindow: mapped.contextWindow,
+              maxOutputTokens: mapped.maxOutputTokens,
+              capabilities: mapped.capabilities,
+              pricing: mapped.pricing,
+              createdAt:
+                typeof rec.release_date === "string"
+                  ? rec.release_date
+                  : undefined,
+            },
+          });
+        }
+      }
+
+      collected.sort((a, b) => b.releaseDate.localeCompare(a.releaseDate));
+      return collected
+        .slice(0, MAX_PUBLIC_REGISTRY_MODELS)
+        .map((entry) => entry.item);
     },
   };
 }

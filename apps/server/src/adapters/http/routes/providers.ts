@@ -32,6 +32,7 @@ import {
   isPlainObject,
   readJsonBody,
   sendJson,
+  validateUpstreamBaseUrl,
   type CorsContext,
 } from "../http-utils.ts";
 
@@ -244,7 +245,12 @@ export async function handleProviderRoutes(args: {
       );
       return true;
     }
-    secrets.setSecret(keyName, body["value"]);
+    let secretValue = body["value"];
+    if (keyName === "ANTHROPIC_BASE_URL") {
+      const trimmed = secretValue.trim();
+      secretValue = trimmed.length > 0 ? validateUpstreamBaseUrl(trimmed) : "";
+    }
+    secrets.setSecret(keyName, secretValue);
     if (modelSync) {
       await modelSync.onSecretUpdated(keyName);
     } else {

@@ -496,7 +496,7 @@ test("RoleModelOverridesSchema, normalizeRoleModels, and resolveModelForRole enf
     }),
     PROVIDER_DEFAULT_MODELS.openai_oauth
   );
-  assert.equal(PROVIDER_DEFAULT_MODELS.openai_oauth, "gpt-5.4");
+  assert.equal(PROVIDER_DEFAULT_MODELS.openai_oauth, "gpt-6.2-sol");
 });
 
 test("officeReducer resets roleModels on cross-provider switch, preserves on same-provider runtime switch, and propagates task row models", () => {

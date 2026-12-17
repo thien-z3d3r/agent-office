@@ -15,6 +15,10 @@ import type {
   SecretStorePort,
 } from "../../ports/index.ts";
 import { validateUpstreamBaseUrl } from "../http/http-utils.ts";
+import {
+  buildAnthropicAuthHeaders,
+  resolveAnthropicApiRoot,
+} from "./ai-sdk/provider-invokers.ts";
 import { buildScrubbedJcodeEnv } from "./jcode/auth-probe.ts";
 
 const execFileAsync = promisify(execFile);
@@ -135,7 +139,7 @@ function parseOpenAiStyleModels(
   if (!options.filterChatFamilies) return deduped;
 
   const filtered = deduped.filter((m) =>
-    /^(gpt-|o1\b|o1-|o3\b|o3-|o4\b|o4-|chatgpt-)/i.test(m.id)
+    /^(gpt-|o\d+\b|o\d+-|chatgpt-|codex)/i.test(m.id)
   );
   return filtered.length > 0 ? filtered : deduped;
 }
@@ -313,13 +317,10 @@ export function createModelDiscoveryAdapter(
       let discoveredModels: DiscoveredModelRaw[] = [];
 
       if (provider === "claude") {
-        const baseUrl = validateUpstreamBaseUrl(
-          cfg?.baseUrl ?? DEFAULT_ANTHROPIC_BASE_URL
-        );
-        const headers = {
-          "x-api-key": apiKey,
-          "anthropic-version": "2023-06-01",
-        };
+        const rawBase =
+          secrets.getSecret("ANTHROPIC_BASE_URL")?.trim() || cfg?.baseUrl;
+        const { root: baseUrl, isCustomBase } = resolveAnthropicApiRoot(rawBase);
+        const headers = buildAnthropicAuthHeaders(apiKey, isCustomBase);
         const allPages: DiscoveredModelRaw[] = [];
         let afterId: string | undefined;
         for (let page = 0; page < MAX_PAGINATION_PAGES; page++) {

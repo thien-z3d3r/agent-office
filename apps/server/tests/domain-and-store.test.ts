@@ -424,12 +424,12 @@ test("CURATED_MODEL_CATALOG covers all 7 providers with 1 matching default each 
 
   const merged = mergeCuratedAndDiscoveredModels("antigravity", [
     "default",
-    "gemini-2.5-pro",
-    "gemini-3-flash",
+    "gemini-4-neon",
+    "gemini-3.8-flash",
     "claude-opus-5-5-thinking-custom",
     "claude-opus-5-5-thinking-custom",
   ]);
-  const defaultMatches = merged.filter((m) => m.id === "gemini-2.5-pro");
+  const defaultMatches = merged.filter((m) => m.id === "gemini-4-neon");
   assert.equal(defaultMatches.length, 1);
   assert.equal(defaultMatches[0]?.source, "curated");
   assert.equal(merged.some((m) => m.id === "default"), false);

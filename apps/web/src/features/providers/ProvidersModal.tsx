@@ -219,6 +219,27 @@ const ProvidersModalContent: React.FC<{ onClose: () => void }> = ({
     );
   };
 
+  const handleClearSecret = async (keyName: string) => {
+    setSavingKey(keyName);
+    clearFeedback();
+    clearError();
+    await saveSecretKey(keyName, "");
+    setSavingKey(null);
+
+    const apiError = useOfficeStore.getState().lastError;
+    if (apiError) {
+      setErrorKey(keyName);
+      setFeedbackError(apiError);
+      return;
+    }
+
+    setKeyDrafts((prev) => ({
+      ...prev,
+      [keyName]: "",
+    }));
+    setFeedbackSuccess(`Cleared ${keyName} (reverted to default).`);
+  };
+
   const handleSaveSecret = async (keyName: string) => {
     const val = (keyDrafts[keyName] ?? "").trim();
     if (!val) {
@@ -496,6 +517,68 @@ const ProvidersModalContent: React.FC<{ onClose: () => void }> = ({
                           }
                         />
                       </HStack>
+
+                      {activeProvider === "claude" && (
+                        <HStack gap={2} vAlign="end">
+                          <StackItem size="fill">
+                            <TextInput
+                              type="text"
+                              width="100%"
+                              label="Custom Claude Base URL (ANTHROPIC_BASE_URL)"
+                              description={
+                                configuredKeys["ANTHROPIC_BASE_URL"]
+                                  ? "Custom HTTPS proxy URL saved (click Reset to revert to api.anthropic.com)"
+                                  : "Optional HTTPS endpoint for 3rd-party Claude keys (e.g. https://fableaiapi.com)"
+                              }
+                              value={keyDrafts["ANTHROPIC_BASE_URL"] ?? ""}
+                              status={
+                                feedbackError &&
+                                errorKey === "ANTHROPIC_BASE_URL"
+                                  ? { type: "error", message: feedbackError }
+                                  : undefined
+                              }
+                              onChange={(nextVal) => {
+                                setKeyDrafts((prev) => ({
+                                  ...prev,
+                                  ANTHROPIC_BASE_URL: nextVal,
+                                }));
+                                if (
+                                  errorKey === "ANTHROPIC_BASE_URL" &&
+                                  feedbackError
+                                ) {
+                                  setFeedbackError(null);
+                                  setErrorKey(null);
+                                }
+                              }}
+                              placeholder="https://api.anthropic.com/v1 (optional)"
+                            />
+                          </StackItem>
+
+                          <Button
+                            variant="secondary"
+                            isLoading={savingKey === "ANTHROPIC_BASE_URL"}
+                            label={
+                              savingKey === "ANTHROPIC_BASE_URL"
+                                ? "Saving..."
+                                : "Save URL"
+                            }
+                            onClick={() =>
+                              void handleSaveSecret("ANTHROPIC_BASE_URL")
+                            }
+                          />
+
+                          {configuredKeys["ANTHROPIC_BASE_URL"] && (
+                            <Button
+                              variant="secondary"
+                              isDisabled={savingKey === "ANTHROPIC_BASE_URL"}
+                              label="Reset"
+                              onClick={() =>
+                                void handleClearSecret("ANTHROPIC_BASE_URL")
+                              }
+                            />
+                          )}
+                        </HStack>
+                      )}
 
                       {activeRuntime === "jcode" && (
                         <HStack gap={2} vAlign="center" hAlign="between">

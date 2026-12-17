@@ -309,18 +309,18 @@ test("ModelMetadataRegistry, live-truth merge, auto:<tier> aliases, drift detect
   assert.equal(merged[0]?.id, "claude-sonnet-4-6-20260101");
   assert.equal(merged[0]?.available, true);
   assert.equal(merged[0]?.lifecycle, "live");
-  const unconfirmed = merged.find((m) => m.id === "claude-opus-4-1-20250805");
+  const unconfirmed = merged.find((m) => m.id === "claude-opus-5-5");
   assert.equal(unconfirmed?.available, false);
   assert.equal(unconfirmed?.lifecycle, "unavailable");
 
   assert.equal(
-    resolveTierAlias("auto:reasoning", merged, "claude-sonnet-4-5-20250929"),
+    resolveTierAlias("auto:reasoning", merged, "claude-sonnet-5-5"),
     "claude-sonnet-4-6-20260101"
   );
-  const drift = detectPinnedModelDrift(merged, "claude-opus-4-1-20250805", {
+  const drift = detectPinnedModelDrift(merged, "claude-opus-5-5", {
     be: "claude-sonnet-4-6-20260101",
   });
-  assert.deepEqual(drift, ["claude-opus-4-1-20250805"]);
+  assert.deepEqual(drift, ["claude-opus-5-5"]);
 
   let authChangeCallback: (() => void) | null = null;
   const pushedCatalogs: string[] = [];
@@ -446,5 +446,102 @@ test("antigravity_oauth discovers models via Bearer auth on Gemini default or Op
     "claude-opus-5-5-high",
     "gemini-3-flash",
   ]);
+  store.close();
+});
+
+test("ModelMetadataRegistry.listModels filters deprecated/healthcare models, sorts newest first, and ModelSyncService uses it when auth is missing", async () => {
+  const { createModelMetadataRegistry } = await import(
+    "../src/adapters/runtimes/model-metadata-registry.ts"
+  );
+  const { ModelSyncService } = await import(
+    "../src/application/model-sync-service.ts"
+  );
+  const { createInitialOfficeState } = await import("@agent-office/protocol");
+
+  const store = new SQLiteOfficeStore(":memory:");
+  let fetchCount = 0;
+  const registry = createModelMetadataRegistry(store, {
+    fetchFn: async () => {
+      fetchCount++;
+      return new Response(
+        JSON.stringify({
+          anthropic: {
+            models: {
+              "claude-fable-5-2": {
+                name: "Claude Fable 5.2",
+                release_date: "2026-11-09",
+                limit: { context: 1000000, output: 128000 },
+                cost: { input: 8, output: 40, cache_read: 0.2 },
+                reasoning: true,
+              },
+              "claude-sonnet-5-5": {
+                name: "Claude Sonnet 5.5",
+                release_date: "2026-09-28",
+                limit: { context: 1000000, output: 128000 },
+                cost: { input: 2, output: 10, cache_read: 0.1 },
+              },
+              "claude-haiku-legacy": {
+                name: "Claude Legacy",
+                release_date: "2024-01-01",
+                status: "deprecated",
+              },
+            },
+          },
+          openai: {
+            models: {
+              "gpt-6.3-astra-healthcare": {
+                name: "GPT-6.3 Astra Healthcare",
+                release_date: "2026-12-11",
+              },
+              "gpt-6.3-astra": {
+                name: "GPT-6.3 Astra",
+                release_date: "2026-12-10",
+                limit: { context: 1050000, output: 128000 },
+              },
+            },
+          },
+        }),
+        { status: 200 }
+      );
+    },
+  });
+
+  await registry.refresh(true);
+  const listedClaude = registry.listModels?.("claude") ?? [];
+  assert.deepEqual(
+    listedClaude.map((m) => m.id),
+    ["claude-fable-5-2", "claude-sonnet-5-5"]
+  );
+  const listedOpenAi = registry.listModels?.("openai_api") ?? [];
+  assert.deepEqual(
+    listedOpenAi.map((m) => m.id),
+    ["gpt-6.3-astra"]
+  );
+
+  const syncService = new ModelSyncService({
+    modelDiscovery: {
+      discoverModels: async () => ({
+        source: "curated",
+        syncStatus: "auth_missing",
+        syncError: "ANTHROPIC_API_KEY is not configured",
+        discoveredIds: [],
+        discoveredAt: new Date().toISOString(),
+      }),
+      clearCache: () => {},
+    },
+    metadataRegistry: registry,
+    secrets: store,
+    getSnapshot: () => createInitialOfficeState(),
+  });
+
+  const cat = await syncService.syncProvider("claude", { forceRefresh: true });
+  assert.equal(fetchCount, 2);
+  assert.equal(cat.source, "live");
+  assert.equal(cat.syncStatus, "auth_missing");
+  assert.equal(cat.models[0]?.id, "claude-fable-5-2");
+  assert.equal(cat.models[0]?.lifecycle, "live");
+  assert.equal(cat.defaultModel, "claude-sonnet-5-5");
+
+  syncService.dispose();
   store.close();
 });

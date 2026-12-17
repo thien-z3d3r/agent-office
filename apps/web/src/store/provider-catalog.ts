@@ -105,7 +105,7 @@ export const PROVIDER_CATALOG: readonly FrontendProviderMeta[] = [
   },
   {
     id: "claude",
-    label: "Claude (Console API Key)",
+    label: "Claude (Console / Proxy Key)",
     shortLabel: "Claude",
     authMode: "api-key",
     defaultRuntime: "default-harness",
@@ -113,8 +113,8 @@ export const PROVIDER_CATALOG: readonly FrontendProviderMeta[] = [
     defaultModel: PROVIDER_DEFAULT_MODELS.claude,
     jcodeAuthKey: "anthropic-api",
     secretKey: "ANTHROPIC_API_KEY",
-    secretLabel: "Claude Console API Key (ANTHROPIC_API_KEY)",
-    hint: "Used when Claude is selected as the single active office provider.",
+    secretLabel: "Claude API Key (ANTHROPIC_API_KEY)",
+    hint: "Supports official Anthropic Console keys or 3rd-party Claude proxies via optional ANTHROPIC_BASE_URL.",
   },
   {
     id: "openai_oauth",

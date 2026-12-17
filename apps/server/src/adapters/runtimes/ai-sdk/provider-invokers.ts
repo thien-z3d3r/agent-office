@@ -129,13 +129,40 @@ function isReasoningStyleModel(
   capabilities?: ModelCapabilities
 ): boolean {
   if (capabilities?.reasoning) return true;
-  return /^(o1|o3|o4|gpt-5)(\b|-)/i.test(model);
+  return /^(o\d+|gpt-[5-9])(\b|-|\.)/i.test(model);
+}
+
+export function resolveAnthropicApiRoot(rawBaseUrl?: string): {
+  root: string;
+  isCustomBase: boolean;
+} {
+  const validated = validateUpstreamBaseUrl(
+    rawBaseUrl?.trim() || DEFAULT_ANTHROPIC_BASE
+  );
+  const root = /\/v1$/i.test(validated) ? validated : `${validated}/v1`;
+  const isCustomBase =
+    new URL(root).hostname.toLowerCase() !== "api.anthropic.com";
+  return { root, isCustomBase };
+}
+
+export function buildAnthropicAuthHeaders(
+  apiKey: string,
+  isCustomBase: boolean
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    "x-api-key": apiKey,
+    "anthropic-version": "2023-06-01",
+  };
+  if (isCustomBase || !apiKey.startsWith("sk-ant-api")) {
+    headers["authorization"] = `Bearer ${apiKey}`;
+  }
+  return headers;
 }
 
 async function invokeAnthropic(
   args: Parameters<ProviderModelInvoker>[0]
 ): Promise<ModelTurnResult> {
-  const root = validateUpstreamBaseUrl(args.baseUrl ?? DEFAULT_ANTHROPIC_BASE);
+  const { root, isCustomBase } = resolveAnthropicApiRoot(args.baseUrl);
   const endpoint = `${root}/messages`;
   const systemBlock: Record<string, unknown> = {
     type: "text",
@@ -152,8 +179,7 @@ async function invokeAnthropic(
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "x-api-key": args.apiKey,
-        "anthropic-version": "2023-06-01",
+        ...buildAnthropicAuthHeaders(args.apiKey, isCustomBase),
       },
       body: JSON.stringify({
         model: args.model,
